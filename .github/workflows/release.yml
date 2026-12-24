@@ -1,0 +1,51 @@
+# Runs for every push to main. semantic-release reads the commit messages since the last release tag and
+# decides:
+#
+#   fix: ...                      a patch release   1.0.0 -> 1.0.1
+#   feat: ...                     a minor release   1.0.0 -> 1.1.0
+#   feat!: ... / BREAKING CHANGE  a major release   1.0.0 -> 2.0.0
+#   docs, test, ci, chore, ...    no release
+#
+# With no tag yet, the first release is 1.0.0. For a release it builds the zip, tags the commit vX.Y.Z and
+# publishes a GitHub release with the notes. Uploading that zip to Nexus is done by hand.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # All of the history and the tags: that is what the next version is worked out from.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-i686 ninja-build zip
+      - run: npm ci
+      - name: Release, if the commits call for one
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx semantic-release
