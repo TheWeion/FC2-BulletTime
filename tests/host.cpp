@@ -177,6 +177,11 @@ namespace {
         g_entryRead = Field<float>(g_animation, 0x10);
         return 7;
     }
+    // An item's component, and its being put in a hand, which starts its clip.
+    alignas(4) uint8_t g_item[0x20];
+    void __cdecl FakeHandItem(const uint8_t*, void*, void*, void*, void*) {
+        At<uint32_t(__fastcall*)(void*, void*, uint32_t, uint32_t)>(0x5178E0)(g_item, nullptr, 0, 0);
+    }
     uint32_t __fastcall FakePair(void*, void*, uint32_t, void*, uint32_t, uint32_t) {
         g_entryRead = Field<float>(g_animation, 0x10);
         return 9;
@@ -266,6 +271,7 @@ int main(int argc, char** argv) {
                {0xA4A2A0, reinterpret_cast<void*>(&FakePrepare)},
                {0xA4A180, reinterpret_cast<void*>(&FakeSetRate)},
                {0x521EB0, reinterpret_cast<void*>(&FakePair)},
+               {0x13B5B0, reinterpret_cast<void*>(&FakeHandItem)},
                {0x5177B0, reinterpret_cast<void*>(&FakeRun)},
                {0x517800, reinterpret_cast<void*>(&FakeStart)}};
     *At<void**>(0x1605630) = g_animation;
@@ -470,6 +476,27 @@ int main(int argc, char** argv) {
     frame();
     assert(same(g_read[1][0], 0.28f) && same(g_read[0][0] - clock, 0.12f) && same(clock, 0.14f));
     Player::SetRate(2.0f);
+    // An item put in the player's hands goes by their clock from its first clip, and still does when it is
+    // updated apart from them; in another's hands, it gains no more.
+    const auto handItem = At<void(__cdecl*)(const uint8_t*, void*, void*, void*, void*)>(0x13B5B0);
+    alignas(4) uint8_t step[0x100] = {}, stranger[0x40] = {};
+    Field<void*>(step, 0xA0) = reinterpret_cast<void*>(&ReadAtOnce);
+    Field<void*>(step, 0xC0) = g_item;
+    const auto update = [&] {
+        At<void(__fastcall*)(uint8_t*, void*, float, uint32_t)>(0x5177B0)(step + 0x90, nullptr, 0.01f, 0);
+        return g_read[0][0];
+    };
+    Field<void*>(stranger, 8) = g_gunProxy;
+    handItem(stranger, nullptr, nullptr, nullptr, nullptr);
+    assert(same(g_entryRead, clock));
+    handItem(g_pawn, nullptr, nullptr, nullptr, nullptr);
+    assert(g_entryRead > clock + 0.1f && same(g_entryRead, ask(g_components[1])) && same(update(), g_entryRead));
+    frame();
+    assert(same(update(), g_read[1][0]) && same(g_read[1][0], ask(g_components[1])));
+    handItem(stranger, nullptr, nullptr, nullptr, nullptr);
+    const float left = g_entryRead - clock;
+    frame();
+    assert(same(update() - clock, left));
     std::puts("animation: ok");
     alignas(4) uint8_t listener[0x30] = {};
     Field<void*>(listener, 0x20) = g_pawn;

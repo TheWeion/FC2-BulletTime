@@ -26,6 +26,8 @@ namespace {
     struct Lead {
         bool player = false;
         float left = 0.0f;
+        // Put in the player's hands by an animation, as a syringe is, and theirs even if not updated with them.
+        bool handed = false;
         float Seconds() const { return player ? g_lead : left; }
     };
     // The game thread's, as every reader of the clock is: the jobs are handed the time.
@@ -71,7 +73,7 @@ namespace {
     void Follow(const void* component) {
         if (!BulletTime::Player::Updating()) {
             const auto lead = g_leads.find(component);
-            if (lead != g_leads.end() && lead->second.player) {
+            if (lead != g_leads.end() && lead->second.player && !lead->second.handed) {
                 lead->second = {false, g_lead};
             }
             return;
@@ -108,7 +110,7 @@ namespace {
     }
 
     // The component's functions through which the rest of the game asks for a clip or for where one is, all
-    // __thiscall: the simple component's start of a clip, then the full one's. A clip started by the world's
+    // __thiscall and the full component's. A clip started by the world's
     // clock would be under way before it began.
     template <uint32_t Rva, class... Arguments>
     struct Entry {
@@ -123,6 +125,38 @@ namespace {
         }
     };
     using Word = uint32_t;
+
+    // Puts one of a pawn's items in its hand, in the middle of an animation, and starts the item's own clip.
+    // Nothing else says yet that the item is the player's, so its clip would start by the world's clock and
+    // skip ahead by the whole lead once it is seen to be theirs.
+    using HandItemFn = void(__cdecl*)(const uint8_t* pawn, void* item, void* bone, void* clip, void* at);
+    FCSE::Relocation<HandItemFn> g_handItem{FCSE::Uplay(0x0013B5B0)};
+    HandItemFn g_originalHandItem = nullptr;
+    constexpr ptrdiff_t kPawnProxy = 0x08;
+    constexpr ptrdiff_t kProxyEntity = 0x0C;
+    bool g_handing = false;
+
+    void __cdecl HandItemDetour(const uint8_t* pawn, void* item, void* bone, void* clip, void* at) {
+        const uint8_t* proxy = pawn != nullptr ? Field<const uint8_t*>(pawn, kPawnProxy) : nullptr;
+        const uint8_t* player = BulletTime::Player::Entity();
+        g_handing = proxy != nullptr && player != nullptr && Field<const uint8_t*>(proxy, kProxyEntity) == player;
+        g_originalHandItem(pawn, item, bone, clip, at);
+        g_handing = false;
+    }
+
+    // The simple component's start of a clip, the one an item is given.
+    using PlayFn = uint32_t(__fastcall*)(void* component, void* unused, Word clip, Word loop);
+    PlayFn g_originalPlay = nullptr;
+    uint32_t __fastcall PlayDetour(void* component, void* unused, Word clip, Word loop) {
+        if (g_handing) {
+            g_leads[component] = {true, 0.0f, true};
+        } else if (const auto lead = g_leads.find(component); lead != g_leads.end() && lead->second.handed) {
+            // Someone else's now, or something made where the item was.
+            lead->second = {false, g_lead};
+        }
+        const OwnClock clock(component);
+        return g_originalPlay(component, unused, clip, loop);
+    }
 
     // Starts a clip on two components at once, a gun and the arms that draw it, both timed by the first's
     // clock, so from here on they go by the same one: the player's if either does, or the one further ahead.
@@ -145,7 +179,8 @@ namespace {
 
 bool BulletTime::Animation::Install() {
     // The steps last: until they are in, no component has a clock of its own.
-    if (!g_context || !g_run || !g_start || !Entry<0x005178E0, Word, Word>::Install() ||
+    if (!g_context || !g_run || !g_start ||
+        !Hook(FCSE::Relocation<PlayFn>{FCSE::Uplay(0x005178E0)}, &PlayDetour, &g_originalPlay) ||
         !Entry<0x0051F3A0, Word, Word, Word>::Install() || !Entry<0x0051F920, Word, Word, Word, Word>::Install() ||
         !Hook(FCSE::Relocation<PairFn>{FCSE::Uplay(0x00521EB0)}, &PairDetour, &g_originalPair) || !Entry<0x00520000, Word, Word, Word>::Install() ||
         !Entry<0x00520090, Word, Word, Word>::Install() ||
@@ -153,6 +188,9 @@ bool BulletTime::Animation::Install() {
         !Hook(g_run, &StepDetour<kTaskComponent, g_originalRun>, &g_originalRun)) {
         FCSE::Logf("animation: the animations' clock was not found, so the player's are as slow as everyone's");
         return false;
+    }
+    if (!Hook(g_handItem, &HandItemDetour, &g_originalHandItem)) {
+        FCSE::Logf("animation: the items put in the player's hands cannot be told apart, so a syringe can be out of step");
     }
     return true;
 }
