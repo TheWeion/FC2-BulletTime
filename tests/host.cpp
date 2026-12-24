@@ -158,6 +158,16 @@ namespace {
         matrix[12] = 0.5f;
         matrix[13] = -0.5f;
     }
+    // A buffer's pitch, worked out into the voice, and the samples a second it is then set to.
+    uint32_t g_bufferRate = 0;
+    void __fastcall FakePrepare(void*, void*, void*, uint8_t* voice) {
+        int32_t out[8] = {};
+        At<void(__cdecl*)(void*, int32_t*, int32_t)>(0xA66AA0)(voice, out, 0);
+        Field<int32_t>(voice, 0x14) = out[0];
+    }
+    void __fastcall FakeSetRate(void*, void*, void*, uint8_t* voice, uint32_t rate) {
+        g_bufferRate = static_cast<uint32_t>(static_cast<uint64_t>(rate) * Field<uint32_t>(voice, 0x14) >> 16);
+    }
     // Each entity's animation component, in two steps: one run at once, one started as a job. Each notes the clock it reads, and the first asks the other's component for a clip.
     alignas(4) uint8_t g_animation[0x20];
     alignas(4) uint8_t g_components[2][0x20], g_steps[2][2][0x100];
@@ -246,6 +256,8 @@ int main(int argc, char** argv) {
                {0x4E7480, reinterpret_cast<void*>(&FakeUpdateEntities)},
                {0x143DE0, reinterpret_cast<void*>(&FakeSpeed)},
                {0x5178E0, reinterpret_cast<void*>(&FakeEntry)},
+               {0xA4A2A0, reinterpret_cast<void*>(&FakePrepare)},
+               {0xA4A180, reinterpret_cast<void*>(&FakeSetRate)},
                {0x521EB0, reinterpret_cast<void*>(&FakePair)},
                {0x5177B0, reinterpret_cast<void*>(&FakeRun)},
                {0x517800, reinterpret_cast<void*>(&FakeStart)}};
@@ -324,6 +336,21 @@ int main(int argc, char** argv) {
         assert(voice[0] == pitch);
         source[0x38] = 1;
     }
+    // One with a buffer of its own is slowed once, whether its pitch was just worked out or it only moved.
+    source[0x38] = 0;
+    Field<int32_t>(source, 0x14) = 0x10000;
+    const auto setRate = At<void(__fastcall*)(void*, void*, void*, void*, uint32_t)>(0xA4A180);
+    setRate(nullptr, nullptr, nullptr, source, 48000);
+    assert(g_bufferRate == 24000);
+    At<void(__fastcall*)(void*, void*, void*, void*)>(0xA4A2A0)(nullptr, nullptr, nullptr, source);
+    setRate(nullptr, nullptr, nullptr, source, 48000);
+    assert(Field<int32_t>(source, 0x14) == 0x10000 && g_bufferRate == 24000);
+    source[0x38] = 1;
+    setRate(nullptr, nullptr, nullptr, source, 48000);
+    assert(g_bufferRate == 36000);
+    int32_t mixed[8] = {};
+    At<void(__cdecl*)(void*, int32_t*, int32_t)>(0xA66AA0)(source, mixed, 0);
+    assert(mixed[0] == 0xC000);
     std::puts("voice: ok");
 
     // Out of bullet time, and close up in it, a shot is the engine's own.

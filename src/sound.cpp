@@ -30,10 +30,39 @@ namespace {
     std::atomic<float> g_worldPitch{1.0f};
     std::atomic<float> g_playerPitch{1.0f};
 
+    float PitchOf(const void* voice) {
+        return (Field<uint8_t>(voice, kVoiceFlags) & kUnplaced) != 0 ? g_playerPitch : g_worldPitch;
+    }
+
+    // A voice DARE does not mix itself, as someone speaking, plays from a DirectSound buffer of its own. Here
+    // its pitch is worked out, for some by the function above, and here the buffer's samples a second are set
+    // from it, by some updates with the voice's own pitch. So these are slowed in the second alone.
+    using PrepareBufferFn = void(__fastcall*)(void* renderer, void* unused, void* sound, void* voice);
+    using SetRateFn = void(__fastcall*)(void* renderer, void* unused, void* buffer, void* voice, uint32_t rate);
+    FCSE::Relocation<PrepareBufferFn> g_prepareBuffer{FCSE::Uplay(0x00A4A2A0)};
+    FCSE::Relocation<SetRateFn> g_setRate{FCSE::Uplay(0x00A4A180)};
+    PrepareBufferFn g_originalPrepareBuffer = nullptr;
+    SetRateFn g_originalSetRate = nullptr;
+    thread_local bool t_preparing = false;
+
+    void __fastcall PrepareBufferDetour(void* renderer, void* unused, void* sound, void* voice) {
+        t_preparing = true;
+        g_originalPrepareBuffer(renderer, unused, sound, voice);
+        t_preparing = false;
+    }
+
+    void __fastcall SetRateDetour(void* renderer, void* unused, void* buffer, void* voice, uint32_t rate) {
+        // The engine takes a call without a voice, and does nothing.
+        if (voice != nullptr) {
+            rate = static_cast<uint32_t>(static_cast<float>(rate) * PitchOf(voice));
+        }
+        g_originalSetRate(renderer, unused, buffer, voice, rate);
+    }
+
     void __cdecl UpdateVoiceDetour(void* voice, int32_t* out, int32_t kind) {
         g_originalUpdateVoice(voice, out, kind);
-        const float pitch = (Field<uint8_t>(voice, kVoiceFlags) & kUnplaced) != 0 ? g_playerPitch : g_worldPitch;
-        if (pitch != 1.0f) {
+        const float pitch = PitchOf(voice);
+        if (pitch != 1.0f && !t_preparing) {
             out[0] = static_cast<int32_t>(static_cast<float>(out[0]) * pitch);
         }
     }
@@ -114,6 +143,11 @@ bool BulletTime::Sound::Install() {
     if (!Hook(g_updateVoice, &UpdateVoiceDetour, &g_originalUpdateVoice)) {
         FCSE::Logf("sound: the game's voices cannot be hooked, so they keep their pitch in bullet time");
         return false;
+    }
+    // The first alone would leave some of them at full speed that were not.
+    if (!g_prepareBuffer || !Hook(g_setRate, &SetRateDetour, &g_originalSetRate) ||
+        !Hook(g_prepareBuffer, &PrepareBufferDetour, &g_originalPrepareBuffer)) {
+        FCSE::Logf("sound: the voices with a buffer of their own cannot be hooked, so speech keeps its pitch");
     }
     return true;
 }
