@@ -152,6 +152,37 @@ namespace {
         matrix[12] = 0.5f;
         matrix[13] = -0.5f;
     }
+    // Each entity's animation component, in two steps: one run at once, one started as a job. Each notes the clock it reads, and the first asks the other's component for a clip.
+    alignas(4) uint8_t g_animation[0x20];
+    alignas(4) uint8_t g_components[2][0x20], g_steps[2][2][0x100];
+    float g_read[2][2] = {};
+    float g_entryRead = 0.0f;
+    uint32_t __fastcall FakeEntry(void*, void*, uint32_t, uint32_t) {
+        g_entryRead = Field<float>(g_animation, 0x10);
+        return 7;
+    }
+    int IndexOf(const uint8_t* component) { return component == g_components[1] ? 1 : 0; }
+    void __fastcall ReadAtOnce(uint8_t* component, void*, float, uint32_t) {
+        At<uint32_t(__fastcall*)(void*, void*, uint32_t, uint32_t)>(0x5178E0)(g_components[1 - IndexOf(component)],
+                                                                             nullptr, 0, 0);
+        g_read[IndexOf(component)][0] = Field<float>(g_animation, 0x10);
+    }
+    void __fastcall ReadInJob(uint8_t* component, void*, void*, float, uint32_t) {
+        g_read[IndexOf(component)][1] = Field<float>(g_animation, 0x10);
+    }
+    // As the engine's own two do, from the task inside the step and from the step.
+    void __fastcall FakeRun(uint8_t* task, void*, float seconds, uint32_t mask) {
+        Field<void(__fastcall*)(void*, void*, float, uint32_t)>(task, 0x10)(Field<void*>(task, 0x30), nullptr, seconds, mask);
+    }
+    void __fastcall FakeStart(uint8_t* step, void*, float seconds, uint32_t mask) {
+        Field<void(__fastcall*)(void*, void*, void*, float, uint32_t)>(step, 0xB0)(Field<void*>(step, 0xC0), nullptr,
+                                                                                  step + 4, seconds, mask);
+    }
+    void UpdateAnimation(int i, float seconds) {
+        using StepFn = void(__fastcall*)(uint8_t*, void*, float, uint32_t);
+        At<StepFn>(0x5177B0)(g_steps[i][0] + 0x90, nullptr, seconds, 0);
+        At<StepFn>(0x517800)(g_steps[i][1], nullptr, seconds, 0);
+    }
     // Walks a list of two entities as the engine's loop does, noting the seconds each is given.
     float g_given[2] = {};
     const uint8_t* g_entities[2][2] = {{g_gunEntity, nullptr}, {g_playerEntity, nullptr}};
@@ -164,6 +195,7 @@ namespace {
             ctx.esp = reinterpret_cast<uintptr_t>(stack);
             g_mids.at(0x4E75C7)(&ctx);
             g_given[i] = Field<float>(stack, 0x45C);
+            UpdateAnimation(i, g_given[i]);
         }
     }
     // Eases a metre a second toward 4.
@@ -202,7 +234,18 @@ int main(int argc, char** argv) {
                {0x111B00, reinterpret_cast<void*>(&FakeDestroy)},   {0xA66AA0, reinterpret_cast<void*>(&FakeVoice)},
                {0x143C40, reinterpret_cast<void*>(&FakeLook)},
                {0x4E7480, reinterpret_cast<void*>(&FakeUpdateEntities)},
-               {0x143DE0, reinterpret_cast<void*>(&FakeSpeed)}};
+               {0x143DE0, reinterpret_cast<void*>(&FakeSpeed)},
+               {0x5178E0, reinterpret_cast<void*>(&FakeEntry)},
+               {0x5177B0, reinterpret_cast<void*>(&FakeRun)},
+               {0x517800, reinterpret_cast<void*>(&FakeStart)}};
+    *At<void**>(0x1605630) = g_animation;
+    for (int i = 0; i < 2; i++) {
+        Field<void*>(g_steps[i][0], 0xA0) = reinterpret_cast<void*>(&ReadAtOnce);
+        Field<void*>(g_steps[i][1], 0xB0) = reinterpret_cast<void*>(&ReadInJob);
+        for (uint8_t* step : g_steps[i]) {
+            Field<void*>(step, 0xC0) = g_components[i];
+        }
+    }
     Jump(g_base + 0x831870, reinterpret_cast<void*>(&FakeTerminal));
     Jump(g_base + 0x156BA0, reinterpret_cast<void*>(&FakeWielder));
     Jump(g_base + 0x4DD4F0, reinterpret_cast<void*>(&FakeLock));
@@ -341,6 +384,31 @@ int main(int argc, char** argv) {
     Player::SetRate(2.0f);
     updateEntities(nullptr, nullptr, 0.01f, 0);
     assert(std::fabs(g_given[0] - 0.01f) < 1e-6f && std::fabs(g_given[1] - 0.02f) < 1e-6f);
+    // So far one frame at the clock's nought. The world's clock and the player's from here on.
+    const auto same = [](float a, float b) { return std::fabs(a - b) < 1e-5f; };
+    float& clock = Field<float>(g_animation, 0x10);
+    const auto frame = [&] {
+        clock += 0.01f;
+        for (const uint32_t half : {0u, 1u}) {
+            updateEntities(nullptr, nullptr, 0.01f, half);
+        }
+    };
+    for (int i = 0; i < 10; i++) {
+        frame();
+    }
+    // The world's own is left as it was, and the player's is twice as far, in both kinds of step.
+    assert(same(clock, 0.10f) && same(g_read[0][0], 0.10f) && same(g_read[0][1], 0.10f));
+    assert(same(g_read[1][0], 0.21f) && same(g_read[1][1], 0.21f));
+    // The last clip asked for was of the world's, from within the player's update.
+    assert(same(g_entryRead, 0.10f));
+    // Back at one speed the player's keeps its lead, and a clip asked for outside the update is timed by it.
+    Player::SetRate(1.0f);
+    frame();
+    assert(same(g_read[0][0], 0.11f) && same(g_read[1][0], 0.22f));
+    assert(At<uint32_t(__fastcall*)(void*, void*, uint32_t, uint32_t)>(0x5178E0)(g_components[1], nullptr, 0, 0) == 7);
+    assert(same(g_entryRead, 0.22f) && same(clock, 0.11f));
+    Player::SetRate(2.0f);
+    std::puts("animation: ok");
     alignas(4) uint8_t listener[0x30] = {};
     Field<void*>(listener, 0x20) = g_pawn;
     const auto updateSpeed = At<void(__fastcall*)(uint8_t*, void*)>(0x143DE0);

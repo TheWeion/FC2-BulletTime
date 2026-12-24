@@ -6,6 +6,7 @@ An [FCSE](https://github.com/jbebe/farcry-sdk/tree/main/tools/FCSE) plugin for F
 
 - **Slow motion** (`clock.cpp`). The game's clock has a scale nothing else uses; people, physics, animation and effects all follow it. The mouse still turns at full speed. Physics takes smaller steps, so it does not stutter.
 - **A faster player** (`player.cpp`). As in Max Payne and Stranglehold the player is slowed less than the rest: they walk, aim, fire and reload at their own speed, and their rounds fly faster than the enemies' by as much. Falling keeps the world's time, and so does a car the player drives.
+- **Their animations with them** (`animation.cpp`). The game times every clip off one clock, so the player's arms and gun have clocks of their own, which run ahead in bullet time and never fall back.
 - **Rounds that fly** (`rounds.cpp`). The game's bullets hit the moment they are fired. In bullet time a shot makes its sound, flash and tracer at once, but hits only when the round arrives. Its path is looked at again every frame, so a target can step out of the way, and so can you: soldiers' rounds fly too. Within 3 m a shot still hits at once.
 - **Picture** (`screen.cpp`, `shaders/slow.hlsl`). Colder and drained of colour, the edges blurred, split and darkened, with a pulse as it starts.
 - **Ripples** (`wake.h`, `shaders/ripple.hlsl`). A flying round leaves rings in the air, from the gun's own muzzle on, that bend the picture behind them, widen and fade. They are drawn in the world, so the gun and whatever else is nearer covers them.

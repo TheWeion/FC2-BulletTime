@@ -1,4 +1,5 @@
 // FC2 Bullet Time - slow motion on a key, with rounds that fly. See README.md.
+#include "animation.h"
 #include "clock.h"
 #include "engine.h"
 #include "hud.h"
@@ -161,6 +162,9 @@ extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
     }
     // A hook is live from here, so the plugin has to stay loaded whatever happens next.
     g_playerRate = Player::Install();
+    if (g_playerRate) {
+        Animation::Install();
+    }
     Rounds::Install();
     Sound::Install();
     Screen::Install();

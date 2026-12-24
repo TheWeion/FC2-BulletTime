@@ -12,6 +12,7 @@ endif()
 
 add_library(BulletTime SHARED
   src/main.cpp
+  src/animation.cpp
   src/clock.cpp
   src/hud.cpp
   src/player.cpp

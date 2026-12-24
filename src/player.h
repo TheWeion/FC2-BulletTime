@@ -17,4 +17,8 @@ const uint8_t* Entity();
 void SetRate(float rate);
 float Rate();
 
+// While an entity is updated, the seconds it is given past the world's: nought for all but the player and
+// what they carry. The game thread only.
+float ExtraSeconds();
+
 }
