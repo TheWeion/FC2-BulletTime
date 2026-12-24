@@ -1,0 +1,269 @@
+// host.exe <Dunia.dll>: loads the plugin as FCSE does, onto the game's real image with the engine's own
+// functions faked, and fires rounds through it. Steam build only, as its addresses are used as they are.
+#include "clock.h"
+#include "engine.h"
+#include "flight.h"
+#include "rounds.h"
+#include "sound.h"
+
+#include <windows.h>
+
+#undef NDEBUG
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+extern "C" bool FCSE_Load(const FCSE_PluginAPI* api);
+
+using namespace BulletTime;
+
+namespace {
+    uint8_t* g_base = nullptr;
+    size_t g_code = 0;
+    std::map<uint32_t, void*> g_fakes;
+    std::map<uint32_t, FCSE_MidHookHandler> g_mids;
+    int g_settings = 0;
+
+    void Jump(uint8_t* from, void* to) {
+        DWORD was;
+        VirtualProtect(from, 5, PAGE_EXECUTE_READWRITE, &was);
+        from[0] = 0xE9;
+        const int32_t offset = static_cast<int32_t>(static_cast<uint8_t*>(to) - from - 5);
+        std::memcpy(from + 1, &offset, 4);
+    }
+
+    uintptr_t ResolveFrom(FCSE_GameBuild, uint32_t rva) { return reinterpret_cast<uintptr_t>(g_base + rva); }
+
+    uintptr_t FindPattern(const char* pattern, uint32_t*) {
+        std::vector<int> bytes;
+        for (const char* p = pattern; *p != '\0'; p += p[2] == ' ' ? 3 : 2) {
+            bytes.push_back(p[0] == '?' ? -1 : std::stoi(std::string(p, 2), nullptr, 16));
+        }
+        uintptr_t found = 0;
+        for (size_t at = 0x1000; at + bytes.size() < g_code; at++) {
+            size_t i = 0;
+            while (i < bytes.size() && (bytes[i] < 0 || g_base[at + i] == bytes[i])) {
+                i++;
+            }
+            if (i == bytes.size()) {
+                assert(found == 0);
+                found = reinterpret_cast<uintptr_t>(g_base + at);
+            }
+        }
+        return found;
+    }
+
+    bool HookFn(void* target, void* detour, void** original) {
+        const uint32_t rva = static_cast<uint32_t>(static_cast<uint8_t*>(target) - g_base);
+        const auto fake = g_fakes.find(rva);
+        *original = fake != g_fakes.end() ? fake->second : nullptr;
+        Jump(static_cast<uint8_t*>(target), detour);
+        return true;
+    }
+
+    bool MidHookFn(void* target, FCSE_MidHookHandler handler) {
+        g_mids[static_cast<uint32_t>(static_cast<uint8_t*>(target) - g_base)] = handler;
+        return true;
+    }
+
+    void LogFn(const char* line) { std::printf("  log: %s\n", line); }
+
+    bool RegisterFn(const char*, const FCSE_Setting* settings, size_t count) {
+        for (size_t i = 0; i < count; i++) {
+            settings[i].onChanged(&settings[i].defaultValue, settings[i].userdata);
+        }
+        g_settings = static_cast<int>(count);
+        return true;
+    }
+
+    // --- the engine, as far as a shot goes ---
+    struct Hits {
+        const Hit* data;
+        uint32_t size, capacity;
+    };
+    std::vector<Hit> g_scene;
+    Hits g_sceneHits;
+    struct Applied {
+        uint32_t hits;
+        float first;
+        float length;
+        bool effects;
+    };
+    std::vector<Applied> g_applied;
+    struct Traced {
+        float start[3], end[3], speed;
+    };
+    std::vector<Traced> g_traces;
+    alignas(16) uint8_t g_system[0x200], g_world[0x200], g_timer[0x100], g_gun[0x200], g_properties[0x600], g_manager[0x100];
+    bool g_dieOnImpact = false;
+
+    template <class Fn>
+    Fn At(uint32_t rva) {
+        return reinterpret_cast<Fn>(g_base + rva);
+    }
+
+    Hits* __fastcall FakeResult(void*, void*, uint32_t) {
+        g_sceneHits = {g_scene.data(), static_cast<uint32_t>(g_scene.size()), 1};
+        return &g_sceneHits;
+    }
+
+    void __fastcall FakeCast(void*, void*, const float*, const float*, Hits* hits, const void*, void*, uint32_t) {
+        *hits = {g_scene.data(), static_cast<uint32_t>(g_scene.size()), 1};
+    }
+
+    // Does what ApplyDelayBullet does with the parts the plugin steers.
+    void __fastcall FakeApply(uint8_t* gun, void*, const uint8_t* entry) {
+        const Hits* hits = At<Hits*(__fastcall*)(void*, void*, uint32_t)>(0x48DD50)(g_system, nullptr, Field<uint32_t>(entry, 0));
+        FCSE_MidHookContext ctx = {};
+        ctx.eip = reinterpret_cast<uintptr_t>(g_base + 0x116369);
+        g_mids.at(0x116369)(&ctx);
+        const bool effects = ctx.eip == reinterpret_cast<uintptr_t>(g_base + 0x116369);
+        assert(effects || ctx.eip == reinterpret_cast<uintptr_t>(g_base + 0x116719));
+        g_applied.push_back({hits->size, hits->size > 0 ? hits->data[0].point[0] : 0.0f, Field<float>(entry, 0x10), effects});
+        if (!effects && g_dieOnImpact) {
+            At<void(__fastcall*)(uint8_t*, void*)>(0x111B00)(gun, nullptr);
+        }
+    }
+
+    void __fastcall FakeAddTrace(uint8_t* manager, void*, const float* start, const float* end, float speed, float, float,
+                                 float, const void*, const void*) {
+        assert(manager == g_manager);
+        g_traces.push_back({{start[0], start[1], start[2]}, {end[0], end[1], end[2]}, speed});
+    }
+    void __fastcall FakeUpdateTraces(uint8_t*, void*, float, uint32_t) {}
+    void __fastcall FakeDestroy(uint8_t*, void*) {}
+    void __cdecl FakeVoice(void*, int32_t* out, int32_t) { out[0] = 0x10000; }
+    double g_lookSeconds = 0.0;
+    void __fastcall FakeLook(uint8_t*, void*) { g_lookSeconds = Field<double>(g_timer, 0x38); }
+
+    void Fire() {
+        alignas(4) uint8_t entry[0x38] = {};
+        Field<uint32_t>(entry, 0) = 77;
+        Field<float>(entry, 0x10) = 300.0f; // 300 m along +X from the origin
+        Field<float>(entry, 0x1C) = 1.0f;
+        At<void(__fastcall*)(uint8_t*, void*, const uint8_t*)>(0x115680)(g_gun, nullptr, entry);
+    }
+    void Frame(float seconds) {
+        At<void(__fastcall*)(uint8_t*, void*, float, uint32_t)>(0x1022D0)(g_manager + 4, nullptr, seconds, 0);
+    }
+    Hit Target(float x) { return {{x, 0.0f, 0.0f}, {}}; }
+    void Reset() {
+        g_applied.clear();
+        g_traces.clear();
+    }
+}
+
+int main(int argc, char** argv) {
+    assert(argc == 2);
+    g_base = reinterpret_cast<uint8_t*>(LoadLibraryExA(argv[1], nullptr, DONT_RESOLVE_DLL_REFERENCES));
+    assert(g_base != nullptr);
+    g_code = 0xDFF000;
+
+    g_fakes = {{0x115680, reinterpret_cast<void*>(&FakeApply)},     {0x48DD50, reinterpret_cast<void*>(&FakeResult)},
+               {0x102530, reinterpret_cast<void*>(&FakeAddTrace)},  {0x1022D0, reinterpret_cast<void*>(&FakeUpdateTraces)},
+               {0x111B00, reinterpret_cast<void*>(&FakeDestroy)},   {0xA66AA0, reinterpret_cast<void*>(&FakeVoice)},
+               {0x143C40, reinterpret_cast<void*>(&FakeLook)}};
+    Jump(g_base + 0x48DD30, reinterpret_cast<void*>(&FakeCast));
+    *At<void**>(0x1613D60) = g_system;
+    *At<void**>(0x1606360) = g_timer;
+    Field<void*>(g_system, 0x90) = g_world;
+    Field<float>(g_world, 0x198) = 1.0f / 60.0f;
+    Field<double>(g_timer, 0x50) = 1.0;
+    Field<double>(g_timer, 0x38) = 0.005;
+    Field<double>(g_timer, 0x40) = 0.016;
+    Field<void*>(g_gun, 0x50) = g_properties;
+    Field<uint32_t>(g_gun, 0x80) = 1;
+    Field<uint32_t>(g_gun, 0x168) = 4;
+
+    FCSE_PluginAPI api = {};
+    api.apiVersion = FCSE_API_VERSION;
+    api.Log = &LogFn;
+    api.ResolveFrom = &ResolveFrom;
+    api.FindPattern = &FindPattern;
+    api.gameBuild = FCSE_GAME_BUILD_103_UPLAY;
+    api.Hook = &HookFn;
+    api.MidHook = &MidHookFn;
+    api.RegisterSettings = &RegisterFn;
+    assert(FCSE_Load(&api) && g_settings == 6 && g_mids.size() == 1);
+    std::puts("load: ok");
+
+    // The clock: slowed with the physics step, the look on real time, and all of it put back.
+    Clock::SetSpeed(0.25f);
+    assert(Field<double>(g_timer, 0x50) == 0.25 && std::fabs(Field<float>(g_world, 0x198) - 0.25f / 60.0f) < 1e-7f);
+    At<void(__fastcall*)(uint8_t*, void*)>(0x143C40)(nullptr, nullptr);
+    assert(std::fabs(g_lookSeconds - 0.016) < 1e-9 && std::fabs(Field<double>(g_timer, 0x38) - 0.005) < 1e-9);
+    Clock::SetSpeed(1.0f);
+    assert(Field<double>(g_timer, 0x50) == 1.0 && std::fabs(Field<float>(g_world, 0x198) - 1.0f / 60.0f) < 1e-9f);
+    std::puts("clock: ok");
+
+    int32_t voice[8] = {};
+    Sound::SetPitch(0.5f);
+    At<void(__cdecl*)(void*, int32_t*, int32_t)>(0xA66AA0)(nullptr, voice, 0);
+    assert(voice[0] == 0x8000);
+    std::puts("voice: ok");
+
+    // Out of bullet time, and close up in it, a shot is the engine's own.
+    Frame(0.01f);
+    g_scene = {Target(30.0f)};
+    Fire();
+    assert(g_applied.size() == 1 && g_applied[0].hits == 1 && g_applied[0].effects && g_traces.empty());
+    Rounds::SetFlying(true);
+    Reset();
+    g_scene = {Target(2.0f)};
+    Fire();
+    assert(g_applied.size() == 1 && g_applied[0].hits == 1);
+
+    // 30 m at 150 m/s: the shot at once with no hits, the impact after 0.2 s and no effects with it.
+    Reset();
+    g_scene = {Target(30.0f), Target(45.0f)};
+    Fire();
+    assert(g_applied.size() == 1 && g_applied[0].hits == 0 && g_applied[0].effects);
+    assert(std::fabs(g_applied[0].length - 30.0f) < 1e-3f && g_traces.size() == 1);
+    assert(g_traces[0].speed == 150.0f && std::fabs(g_traces[0].end[0] - 30.0f) < 1e-3f);
+    assert(Field<uint32_t>(g_gun, 0x168) == 4);
+    int frames = 0;
+    for (; g_applied.size() == 1 && frames < 100; frames++) {
+        Frame(0.01f);
+    }
+    assert(frames >= 19 && frames <= 21 && g_applied.size() == 2);
+    assert(g_applied[1].hits == 2 && !g_applied[1].effects && g_applied[1].length == 300.0f);
+    Frame(1.0f);
+    assert(g_applied.size() == 2);
+    std::puts("flight: ok");
+
+    // The target steps aside: the round goes on to the wall behind, with a tracer the rest of the way.
+    Reset();
+    Fire();
+    Frame(0.1f);
+    g_scene = {Target(45.0f)};
+    Frame(0.09f);
+    Frame(0.05f);
+    assert(g_applied.size() == 1 && g_traces.size() == 2 && std::fabs(g_traces[1].end[0] - 45.0f) < 1e-3f);
+    Frame(0.1f);
+    assert(g_applied.size() == 2 && g_applied[1].hits == 1 && g_applied[1].first == 45.0f);
+
+    // Someone steps in behind the round, and is not hit; paused, nothing moves.
+    Reset();
+    Fire();
+    Frame(0.2f);
+    g_scene = {Target(10.0f)};
+    Frame(0.0f);
+    Frame(5.0f);
+    assert(g_applied.size() == 1);
+    std::puts("dodge: ok");
+
+    // The gun goes as its first round lands: the second goes with it.
+    Reset();
+    g_scene = {Target(30.0f)};
+    Fire();
+    Fire();
+    g_dieOnImpact = true;
+    Frame(0.3f);
+    Frame(0.3f);
+    assert(g_applied.size() == 3);
+    std::puts("gun destroyed: ok");
+}
