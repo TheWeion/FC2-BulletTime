@@ -41,6 +41,7 @@ namespace {
     constexpr float kLowest = 0.6f;
 
     Meter g_meter;
+    Heart g_heart;
     float g_amount = 0.0f;
     float g_pulse = 0.0f;
     float g_gauge = 0.0f;
@@ -82,6 +83,7 @@ namespace {
 
     void Stop() {
         g_meter.active = false;
+        g_heart = {};
         g_amount = 0.0f;
         g_pulse = 0.0f;
         g_gauge = 0.0f;
@@ -108,6 +110,9 @@ namespace {
             if (g_sound) {
                 Sound::PlayWhoosh(g_meter.active);
             }
+        }
+        if (g_heart.Tick(seconds, g_meter.active) && g_sound) {
+            Sound::PlayBeat();
         }
         const float step = seconds / kEase;
         g_amount = std::clamp(g_amount + (g_meter.active ? step : -step), 0.0f, 1.0f);

@@ -75,9 +75,42 @@ namespace {
         }
         return file;
     }
+
+    // Two thumps, the second softer, each a tone falling fast into the bass.
+    std::vector<int16_t> MakeBeat() {
+        constexpr float kLength = 0.6f;
+        std::vector<int16_t> samples(static_cast<size_t>(kRate * kLength));
+        const struct {
+            float at, loud, pitch;
+        } thumps[] = {{0.0f, 1.0f, 52.0f}, {0.27f, 0.7f, 60.0f}};
+        for (size_t i = 0; i < samples.size(); i++) {
+            float sum = 0.0f;
+            for (const auto& [at, loud, pitch] : thumps) {
+                const float t = static_cast<float>(i) / kRate - at;
+                if (t < 0.0f) {
+                    continue;
+                }
+                const float turns = pitch * t + 1.4f * (1.0f - std::exp(-t * 40.0f));
+                sum += loud * (1.0f - std::exp(-t * 300.0f)) * std::exp(-t * 16.0f) *
+                       std::sin(2.0f * std::numbers::pi_v<float> * turns);
+            }
+            // Pushed into overtones, which small speakers play where they cannot play the tone.
+            samples[i] = static_cast<int16_t>(0.6f * std::tanh(2.2f * sum) * 32767.0f);
+        }
+        return samples;
+    }
+
+    // The beat's own way out: PlaySound plays one sound at a time, and the whoosh has it.
+    HWAVEOUT g_out = nullptr;
 }
 
 bool BulletTime::Sound::Install() {
+    // Here, as opening it can take long enough to be seen in play.
+    const WAVEFORMATEX format = {WAVE_FORMAT_PCM, 1, kRate, kRate * 2, 2, 16, 0};
+    if (waveOutOpen(&g_out, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+        g_out = nullptr;
+        FCSE::Logf("sound: there is no output for the heartbeat, so it is not heard");
+    }
     if (!Hook(g_updateVoice, &UpdateVoiceDetour, &g_originalUpdateVoice)) {
         FCSE::Logf("sound: the game's voices cannot be hooked, so they keep their pitch in bullet time");
         return false;
@@ -96,4 +129,15 @@ void BulletTime::Sound::PlayWhoosh(bool in) {
     static const std::vector<uint8_t> returning = MakeWhoosh(false);
     PlaySoundA(reinterpret_cast<const char*>((in ? slowing : returning).data()), nullptr,
                SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+}
+
+void BulletTime::Sound::PlayBeat() {
+    static std::vector<int16_t> samples = MakeBeat();
+    static WAVEHDR beat = {reinterpret_cast<char*>(samples.data()), static_cast<DWORD>(samples.size() * 2), 0, 0, 0, 0, nullptr, 0};
+    if (g_out == nullptr || (beat.dwFlags & WHDR_INQUEUE) != 0) {
+        return;
+    }
+    if ((beat.dwFlags & WHDR_PREPARED) != 0 || waveOutPrepareHeader(g_out, &beat, sizeof(beat)) == MMSYSERR_NOERROR) {
+        waveOutWrite(g_out, &beat, sizeof(beat));
+    }
 }

@@ -33,4 +33,27 @@ struct Meter {
     }
 };
 
+// When the heart beats in bullet time.
+struct Heart {
+    // Real seconds between beats, and before the first, which the whoosh in would drown.
+    static constexpr float kBetween = 1.1f;
+    static constexpr float kFirst = 0.5f;
+
+    float next = kFirst;
+
+    // Whether it beats now.
+    bool Tick(float seconds, bool active) {
+        if (!active) {
+            next = kFirst;
+            return false;
+        }
+        next -= seconds;
+        if (next > 0.0f) {
+            return false;
+        }
+        next += kBetween;
+        return true;
+    }
+};
+
 }

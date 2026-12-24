@@ -94,5 +94,18 @@ int main() {
     meter.Tick(0.01f, true, 6.0f);
     meter.Tick(0.01f, true, 6.0f);
     assert(!meter.active);
+
+    // Silent out of bullet time, then after the whoosh and evenly, and from the start again next time.
+    Heart heart;
+    const auto beats = [&](bool active, int hundredths) {
+        int count = 0;
+        for (int i = 0; i < hundredths; i++) {
+            count += heart.Tick(0.01f, active);
+        }
+        return count;
+    };
+    assert(beats(false, 500) == 0 && beats(true, 45) == 0 && beats(true, 10) == 1);
+    assert(beats(true, 330) == 3);
+    assert(beats(false, 1) == 0 && beats(true, 45) == 0 && beats(true, 10) == 1);
     std::puts("flight and meter: ok");
 }

@@ -1,4 +1,5 @@
-// What bullet time sounds like: every voice of the game's played lower and slower, and a whoosh in and out.
+// What bullet time sounds like: every voice of the game's played lower and slower, a whoosh in and out,
+// and a heartbeat between.
 #pragma once
 
 namespace BulletTime::Sound {
@@ -12,5 +13,8 @@ void SetPitch(float world, float player);
 
 // The sound of time slowing down, or coming back.
 void PlayWhoosh(bool in);
+
+// One heartbeat, over whatever else plays. The game thread only.
+void PlayBeat();
 
 }

@@ -11,7 +11,7 @@ An [FCSE](https://github.com/jbebe/farcry-sdk/tree/main/tools/FCSE) plugin for F
 - **Picture** (`screen.cpp`, `shaders/slow.hlsl`). Colder and drained of colour, the edges blurred, split and darkened, with a pulse as it starts.
 - **Ripples** (`wake.h`, `shaders/ripple.hlsl`). A flying round leaves rings in the air, from the gun's own muzzle on, that bend the picture behind them, widen and fade. They are drawn in the world, so the gun and whatever else is nearer covers them.
 - **Gauge** (`shaders/gauge.hlsl`, `smear.hlsl`). A watch and a five-block bar, drawn like the game's life bar and red when low. It is always up in bullet time. Otherwise it comes and goes with the game's health bar (`hud.cpp`), so it hides with any mod that hides the HUD through the game's own countdown.
-- **Sound** (`sound.cpp`). Every voice in the game drops in pitch, the player's own by their speed, so a reload sounds as long as it looks, and a whoosh, made by the plugin, plays in and out.
+- **Sound** (`sound.cpp`). Every voice in the game drops in pitch, the player's own by their speed, so a reload sounds as long as it looks, and a whoosh, made by the plugin, plays in and out, with a heartbeat in between.
 
 A full charge lasts 6 real seconds and refills in twice that.
 
