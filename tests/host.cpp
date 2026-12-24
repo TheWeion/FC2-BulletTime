@@ -418,13 +418,23 @@ int main(int argc, char** argv) {
     assert(same(g_read[0][0], 0.11f) && same(g_read[1][0], 0.22f));
     assert(At<uint32_t(__fastcall*)(void*, void*, uint32_t, uint32_t)>(0x5178E0)(g_components[1], nullptr, 0, 0) == 7);
     assert(same(g_entryRead, 0.22f) && same(clock, 0.11f));
-    // Paired with one that has no lead, as a gun drawn after bullet time is: both go by the one ahead, at the
-    // start and after, whichever of them is asked.
-    assert(At<uint32_t(__fastcall*)(void*, void*, uint32_t, void*, uint32_t, uint32_t)>(0x521EB0)(
-               g_components[0], nullptr, 0, g_components[1], 0, 0) == 9);
-    assert(same(g_entryRead, 0.22f) && same(clock, 0.11f));
+    // Paired with one that has no lead, as a gun just made is: both go by the player's from the start.
+    const auto pair = At<uint32_t(__fastcall*)(void*, void*, uint32_t, void*, uint32_t, uint32_t)>(0x521EB0);
+    const auto ask = [](void* component) {
+        At<uint32_t(__fastcall*)(void*, void*, uint32_t, uint32_t)>(0x5178E0)(component, nullptr, 0, 0);
+        return g_entryRead;
+    };
+    alignas(4) uint8_t gun[0x20];
+    assert(pair(gun, nullptr, 0, g_components[1], 0, 0) == 9 && same(g_entryRead, 0.22f) && same(clock, 0.11f));
+    // It keeps up through bullet time though it is not updated once, as one put away is not.
+    Player::SetRate(2.0f);
     frame();
-    assert(same(g_read[0][0], 0.23f) && same(g_read[1][0], 0.23f) && same(clock, 0.12f));
+    assert(same(g_read[1][0], 0.24f) && same(ask(gun), 0.24f) && same(ask(g_components[0]), 0.12f));
+    // One the player no longer has keeps its lead, and gains no more.
+    assert(pair(g_components[0], nullptr, 0, g_components[1], 0, 0) == 9 && same(g_entryRead, 0.24f));
+    frame();
+    frame();
+    assert(same(g_read[1][0], 0.28f) && same(g_read[0][0] - clock, 0.12f) && same(clock, 0.14f));
     Player::SetRate(2.0f);
     std::puts("animation: ok");
     alignas(4) uint8_t listener[0x30] = {};

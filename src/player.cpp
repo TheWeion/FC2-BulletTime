@@ -38,23 +38,25 @@ namespace {
     float g_rate = 1.0f;
     float g_seconds = 0.0f;
     float g_extra = 0.0f;
+    bool g_updating = false;
     const uint8_t* g_player = nullptr;
     // The rate the wanted velocity is at.
     float g_velocityRate = 1.0f;
 
     void __fastcall UpdateEntitiesDetour(void* system, void* unused, float seconds, uint32_t step) {
         g_seconds = seconds;
-        g_player = g_rate != 1.0f ? BulletTime::Player::Entity() : nullptr;
+        g_player = BulletTime::Player::Entity();
         g_originalUpdateEntities(system, unused, seconds, step);
         g_player = nullptr;
         g_extra = 0.0f;
+        g_updating = false;
     }
 
     // At the wheel the player is one of the car's own children, so the car keeps the world's time.
     void OnNextEntity(FCSE_MidHookContext* ctx) {
         if (g_player != nullptr) {
-            const bool player = *reinterpret_cast<const uint8_t* const*>(ctx->ebx) == g_player;
-            g_extra = player ? g_seconds * (g_rate - 1.0f) : 0.0f;
+            g_updating = *reinterpret_cast<const uint8_t* const*>(ctx->ebx) == g_player;
+            g_extra = g_updating ? g_seconds * (g_rate - 1.0f) : 0.0f;
             *reinterpret_cast<float*>(ctx->esp + kSecondsArgument) = g_seconds + g_extra;
         }
     }
@@ -102,5 +104,7 @@ const uint8_t* BulletTime::Player::Entity() {
 void BulletTime::Player::SetRate(float rate) { g_rate = rate; }
 
 float BulletTime::Player::Rate() { return g_rate; }
+
+bool BulletTime::Player::Updating() { return g_updating; }
 
 float BulletTime::Player::ExtraSeconds() { return g_extra; }

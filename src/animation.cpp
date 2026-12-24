@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "player.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <unordered_map>
 
@@ -13,13 +14,19 @@ namespace {
     FCSE::Relocation<uint8_t**> g_context{FCSE::Uplay(0x01605630)};
     constexpr ptrdiff_t kClock = 0x10;
 
-    // How far a component's clock is ahead of the world's. It is the component's for good, or its clips, which
-    // are timed from when they started, would jump as bullet time ends or the gun is dropped. A component made
-    // where an old one was takes over its lead, which does no harm: all it sees is one steady clock.
+    // How far the player's clock is ahead of the world's. One for all they are made of and carry, as clips are
+    // started on several at once, and a gun may be new, or go without updates while it is put away. It is
+    // never given up, or their clips, which are timed from when they started, would jump as bullet time ends.
+    float g_lead = 0.0f;
+    // The world's clock as of the last time that grew.
+    float g_grown = -1.0f;
+
+    // The components that have been the player's. One that no longer is, as a gun dropped, keeps the lead it
+    // left with, for its clips' sake; so does whatever is made where one was, which only ever sees it steady.
     struct Lead {
-        float seconds = 0.0f;
-        // The world's clock as of the last time this grew.
-        float grown = -1.0f;
+        bool player = false;
+        float left = 0.0f;
+        float Seconds() const { return player ? g_lead : left; }
     };
     // The game thread's, as every reader of the clock is: the jobs are handed the time.
     std::unordered_map<const void*, Lead> g_leads;
@@ -39,7 +46,7 @@ namespace {
             // Against the world's, which one component's code calling another's has already changed.
             m_worldWas = g_world;
             g_world = m_worldWas != nullptr ? m_worldWas : &m_was;
-            *m_clock = *g_world + (lead != g_leads.end() ? lead->second.seconds : 0.0f);
+            *m_clock = *g_world + (lead != g_leads.end() ? lead->second.Seconds() : 0.0f);
         }
         ~OwnClock() {
             if (m_clock != nullptr) {
@@ -59,19 +66,23 @@ namespace {
         const float* m_worldWas = nullptr;
     };
 
-    // Once a frame for each of the player's components, before anything in it asks the time.
-    void Grow(const void* component) {
-        const float extra = BulletTime::Player::ExtraSeconds();
-        const uint8_t* context = *g_context.get();
-        if (extra <= 0.0f || context == nullptr) {
+    // Before anything in the component asks the time: whose clock it goes by, and once a frame, how far ahead
+    // the player's is.
+    void Follow(const void* component) {
+        if (!BulletTime::Player::Updating()) {
+            const auto lead = g_leads.find(component);
+            if (lead != g_leads.end() && lead->second.player) {
+                lead->second = {false, g_lead};
+            }
             return;
         }
-        Lead& lead = g_leads[component];
-        const float now = OwnClock::World(context);
-        if (lead.grown != now) {
-            lead.grown = now;
-            lead.seconds += extra;
+        const uint8_t* context = *g_context.get();
+        const float extra = BulletTime::Player::ExtraSeconds();
+        if (extra > 0.0f && context != nullptr && g_grown != OwnClock::World(context)) {
+            g_grown = OwnClock::World(context);
+            g_lead += extra;
         }
+        g_leads[component].player = true;
     }
 
     // The steps an animation component is updated in, each run at once or as a job, whose start gathers what
@@ -91,7 +102,7 @@ namespace {
     template <ptrdiff_t Component, StepFn& Original>
     void __fastcall StepDetour(uint8_t* step, void* unused, float seconds, uint32_t mask) {
         const void* component = Field<const void*>(step, Component);
-        Grow(component);
+        Follow(component);
         const OwnClock clock(component);
         Original(step, unused, seconds, mask);
     }
@@ -114,8 +125,7 @@ namespace {
     using Word = uint32_t;
 
     // Starts a clip on two components at once, a gun and the arms that draw it, both timed by the first's
-    // clock. From here on they share the one further ahead, so that neither goes back: a gun out for less of
-    // the bullet time than the arms would otherwise be seconds behind in it, and held where it does not belong.
+    // clock, so from here on they go by the same one: the player's if either does, or the one further ahead.
     using PairFn = uint32_t(__fastcall*)(void* component, void* unused, Word clip, void* partner, Word a, Word b);
     PairFn g_originalPair = nullptr;
     uint32_t __fastcall PairDetour(void* component, void* unused, Word clip, void* partner, Word a, Word b) {
@@ -124,7 +134,7 @@ namespace {
         if (one != g_leads.end() || other != g_leads.end()) {
             const Lead first = one != g_leads.end() ? one->second : Lead{};
             const Lead second = other != g_leads.end() ? other->second : Lead{};
-            const Lead ahead = first.seconds >= second.seconds ? first : second;
+            const Lead ahead = {first.player || second.player, (std::max)(first.left, second.left)};
             g_leads[component] = ahead;
             g_leads[partner] = ahead;
         }
