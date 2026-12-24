@@ -1,5 +1,7 @@
 # FC2 Bullet Time
 
+![Far Cry 2 Bullet Time](media/header.png)
+
 An [FCSE](https://github.com/jbebe/farcry-sdk/tree/main/tools/FCSE) plugin for Far Cry 2 v1.03: a key slows the game down, and rounds fly instead of hitting at once. For single player.
 
 ## What it does
@@ -13,7 +15,7 @@ An [FCSE](https://github.com/jbebe/farcry-sdk/tree/main/tools/FCSE) plugin for F
 - **Gauge** (`shaders/gauge.hlsl`, `smear.hlsl`). A watch and a five-block bar, drawn like the game's life bar and red when low. It is always up in bullet time and until it has refilled. Once full, it comes and goes with the game's health bar (`hud.cpp`), so it hides with any mod that hides the HUD through the game's own countdown.
 - **Sound** (`sound.cpp`). Every voice in the game drops in pitch, the player's own by their speed, so a reload sounds as long as it looks, and a whoosh, made by the plugin, plays in and out, with a heartbeat in between.
 
-A full charge lasts 6 real seconds and refills in twice that.
+A full charge lasts 15 real seconds and refills in twice that.
 
 ## Settings
 
@@ -30,6 +32,10 @@ Under `[Bullet Time]` in `bin\fcse.ini` and on FCSE's Mod Configuration Menu:
 | `Sound effects` | on |
 | `Debug: infinite bullet time` | off |
 
+## Installing
+
+Install [FCSE](https://github.com/jbebe/farcry-sdk/tree/main/tools/FCSE) 1.5.0 or later, unpack the release's zip into the game's folder, so that `BulletTime.dll` lands in `bin\plugins\`, and start the game with `FCSE.exe`.
+
 ## Building
 
 ```
@@ -42,4 +48,12 @@ From Windows, configure with an x86 MSVC toolchain (`cmake -B build -A Win32`). 
 - `tests/run.sh` runs the logic tests, then the whole plugin on the real `Dunia.dll` (Steam) under wine with the engine's functions faked.
 - `tools/compile_shaders.sh` rebuilds the `*_ps.h` files after a change to a shader.
 
-The engine's addresses come from the farcry-sdk's reverse engineering.
+## Releases
+
+Every push to `main` runs `.github/workflows/release.yml`, which versions from the [Conventional Commits](https://www.conventionalcommits.org) since the last tag: `fix:` is a patch, `feat:` a minor and `!` a major release. `scripts/dist.sh <version>` makes the same zip here.
+
+## Credits
+
+Contains code from Far Cry 2 Modding by Bálint Juhász — https://github.com/jbebe/farcry-sdk
+
+That is `external/fcse/fcse_api.h`, which stays under its own licence and out of the release zip. The engine's addresses come from the same project's reverse engineering.
