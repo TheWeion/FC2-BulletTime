@@ -127,8 +127,8 @@ namespace {
         const float step = seconds / kEase;
         g_amount = std::clamp(g_amount + (g_meter.active ? step : -step), 0.0f, 1.0f);
         g_pulse = (std::max)(g_pulse - seconds / kPulse, 0.0f);
-        // Always up in bullet time; otherwise it comes and goes with the game's HUD.
-        const bool gauge = g_meter.active || Hud::Shown();
+        // Always up in bullet time and until refilled; full, it comes and goes with the game's HUD.
+        const bool gauge = g_meter.active || g_meter.charge < 1.0f || Hud::Shown();
         g_gauge = std::clamp(g_gauge + (gauge ? step : -step), 0.0f, 1.0f);
         Apply(g_amount, g_amount);
     }
