@@ -1,0 +1,179 @@
+// FC2 Bullet Time - slow motion on a key, with rounds that fly. See README.md.
+#include "clock.h"
+#include "engine.h"
+#include "meter.h"
+#include "rounds.h"
+#include "screen.h"
+#include "sound.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iterator>
+
+namespace {
+    using namespace BulletTime;
+
+    const char* const kKeyNames[] = {"Caps Lock", "Middle mouse", "Mouse 4", "Mouse 5", "Left Alt",
+                                     "X",         "Z",            "V",       "B",       "T"};
+    constexpr int kKeys[] = {VK_CAPITAL, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2, VK_LMENU, 'X', 'Z', 'V', 'B', 'T'};
+    static_assert(std::size(kKeyNames) == std::size(kKeys));
+
+    int g_key = kKeys[0];
+    float g_slowest = 0.3f;
+    float g_duration = 6.0f;
+    bool g_screen = true;
+    bool g_sound = true;
+
+    // Real seconds to ease in and out, and for the pulse to fade.
+    constexpr float kEase = 0.25f;
+    constexpr float kPulse = 0.4f;
+    // Voices never go lower than this, about as low as the game itself pitches one.
+    constexpr float kLowest = 0.55f;
+
+    Meter g_meter;
+    float g_amount = 0.0f;
+    float g_pulse = 0.0f;
+    bool g_down = false;
+
+    // CXGame, once a frame and as the world unloads.
+    using GameFn = void(__fastcall*)(void* game, void* unused);
+    FCSE::Relocation<GameFn> g_update{FCSE::Uplay(0x0065AEA0)};
+    FCSE::Relocation<GameFn> g_unloadWorld{FCSE::Uplay(0x00658AF0)};
+    GameFn g_originalUpdate = nullptr;
+    GameFn g_originalUnloadWorld = nullptr;
+
+    // The local player's terminal; its implementation, which holds the proxy of the player's entity; and
+    // the entity in the proxy.
+    using GetTerminalFn = uint8_t*(__cdecl*)();
+    FCSE::Relocation<GetTerminalFn> g_getTerminal{FCSE::Uplay(0x00831870)};
+    constexpr ptrdiff_t kImplementation = 0x04;
+    constexpr ptrdiff_t kPlayerProxy = 0x08;
+    constexpr ptrdiff_t kProxyEntity = 0x0C;
+
+    bool HasPlayer() {
+        const uint8_t* at = g_getTerminal();
+        for (const ptrdiff_t offset : {kImplementation, kPlayerProxy, kProxyEntity}) {
+            at = at != nullptr ? Field<const uint8_t*>(at, offset) : nullptr;
+        }
+        return at != nullptr;
+    }
+
+    // Whether the key went down since last asked, with the game in front.
+    bool Pressed() {
+        DWORD process = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &process);
+        const bool down = process == GetCurrentProcessId() && (GetAsyncKeyState(g_key) & 0x8000) != 0;
+        const bool pressed = down && !g_down;
+        g_down = down;
+        return pressed;
+    }
+
+    // Puts the game at `amount` of bullet time; `shown` is nought where a menu covers it.
+    void Apply(float amount, float shown) {
+        Clock::SetSpeed(std::lerp(1.0f, g_slowest, amount));
+        Sound::SetPitch(g_sound ? std::lerp(1.0f, (std::max)(std::sqrt(g_slowest), kLowest), shown) : 1.0f);
+        const bool meter = g_screen && shown > 0.0f;
+        Screen::Set(g_screen ? shown : 0.0f, g_pulse, meter ? g_meter.charge : -1.0f);
+    }
+
+    void Stop() {
+        g_meter.active = false;
+        g_amount = 0.0f;
+        g_pulse = 0.0f;
+        Rounds::SetFlying(false);
+        Apply(0.0f, 0.0f);
+    }
+
+    void Tick(float seconds) {
+        const bool pressed = Pressed();
+        if (!HasPlayer()) {
+            Stop();
+            return;
+        }
+        if (Clock::Paused()) {
+            Apply(g_amount, 0.0f);
+            return;
+        }
+        const bool was = g_meter.active;
+        g_meter.Tick(seconds, pressed, g_duration);
+        if (g_meter.active != was) {
+            Rounds::SetFlying(g_meter.active);
+            g_pulse = g_meter.active ? 1.0f : 0.0f;
+            if (g_sound) {
+                Sound::PlayWhoosh(g_meter.active);
+            }
+        }
+        const float step = seconds / kEase;
+        g_amount = std::clamp(g_amount + (g_meter.active ? step : -step), 0.0f, 1.0f);
+        g_pulse = (std::max)(g_pulse - seconds / kPulse, 0.0f);
+        Apply(g_amount, g_amount);
+    }
+
+    void __fastcall UpdateDetour(void* game, void* unused) {
+        g_originalUpdate(game, unused);
+        using Time = std::chrono::steady_clock;
+        static Time::time_point last = Time::now();
+        const Time::time_point now = Time::now();
+        const float seconds = std::chrono::duration<float>(now - last).count();
+        last = now;
+        // A hitch or a load does not use the charge up.
+        Tick((std::min)(seconds, 0.1f));
+    }
+
+    void __fastcall UnloadWorldDetour(void* game, void* unused) {
+        Rounds::Clear();
+        Stop();
+        g_meter = {};
+        g_originalUnloadWorld(game, unused);
+    }
+
+    void OnKey(const FCSE_SettingValue* value, void*) { g_key = kKeys[value->asChoice]; }
+    void OnSlowest(const FCSE_SettingValue* value, void*) { g_slowest = static_cast<float>(value->asSlider) / 100.0f; }
+    void OnDuration(const FCSE_SettingValue* value, void*) { g_duration = static_cast<float>(value->asSlider); }
+    void OnRoundSpeed(const FCSE_SettingValue* value, void*) { Rounds::SetSpeed(static_cast<float>(value->asSlider)); }
+    void OnScreen(const FCSE_SettingValue* value, void*) { g_screen = value->asCheckbox; }
+    void OnSound(const FCSE_SettingValue* value, void*) { g_sound = value->asCheckbox; }
+}
+
+extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
+    if (api == nullptr || api->apiVersion != FCSE_API_VERSION) {
+        if (api != nullptr) {
+            api->Log("FC2 Bullet Time was built against a different FCSE plugin API, not loading");
+        }
+        return false;
+    }
+    if (!FCSE::Bind(api) || !g_update || !g_unloadWorld || !g_getTerminal) {
+        api->Log("FC2 Bullet Time does not know this build of the game, not loading");
+        return false;
+    }
+    if (!Clock::Install()) {
+        return false;
+    }
+    // A hook is live from here, so the plugin has to stay loaded whatever happens next.
+    Rounds::Install();
+    Sound::Install();
+    Screen::Install();
+
+    const FCSE_Setting settings[] = {
+        {"Key", FCSE_CHOICE(0), &OnKey, nullptr, kKeyNames, std::size(kKeyNames), 0, 0, nullptr, 0, 0},
+        {"Game speed (%)", FCSE_SLIDER(30), &OnSlowest, nullptr, nullptr, 0, 10, 75, nullptr, 0, 0},
+        {"Duration (s)", FCSE_SLIDER(6), &OnDuration, nullptr, nullptr, 0, 1, 30, nullptr, 0, 0},
+        {"Bullet speed (m/s)", FCSE_SLIDER(150), &OnRoundSpeed, nullptr, nullptr, 0, 50, 400, nullptr, 0, 0},
+        {"Screen effects", FCSE_CHECKBOX(true), &OnScreen, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},
+        {"Sound effects", FCSE_CHECKBOX(true), &OnSound, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},
+    };
+    api->RegisterSettings("Bullet Time", settings, std::size(settings));
+
+    // Last, so nothing starts before the rest is in.
+    if (!Hook(g_unloadWorld, &UnloadWorldDetour, &g_originalUnloadWorld) ||
+        !Hook(g_update, &UpdateDetour, &g_originalUpdate)) {
+        api->Log("the game's frame cannot be hooked, so there is no bullet time");
+        return true;
+    }
+    api->Log("FC2 Bullet Time loaded");
+    return true;
+}
