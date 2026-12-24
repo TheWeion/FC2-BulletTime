@@ -1,6 +1,6 @@
-// What bullet time looks like, drawn over the finished picture and under the interface: colour drained
-// toward a cold blue, the edges blurred outward, split and darkened, a pulse as it starts, the ripples
-// rounds leave in the air, and the gauge.
+// What bullet time looks like. Drawn over the finished picture and under the interface: colour drained
+// toward a cold blue, the edges blurred outward, split and darkened, a pulse as it starts, and the gauge.
+// Drawn in the world, behind the gun and whatever else is nearer: the ripples rounds leave in the air.
 #pragma once
 
 #include "wake.h"
@@ -20,8 +20,5 @@ void SetGauge(float charge, float opacity);
 
 // The wakes to draw from now on. Any thread.
 void SetWakes(const std::vector<Wake>& wakes);
-
-// Where the last frame was seen from; false until one has been. Any thread.
-bool Eye(float (&eye)[3]);
 
 }

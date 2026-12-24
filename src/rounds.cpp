@@ -131,7 +131,6 @@ namespace {
         Entry entry;
         // Metres in a second of game time.
         float speed;
-        bool players;
         float flown;
         // How far its tracer goes.
         float traced;
@@ -198,16 +197,11 @@ namespace {
         }
     }
 
-    void AddWake(const float* start, const float* end, float speed, bool players) {
+    void AddWake(const float* start, const float* end, float speed) {
         BulletTime::Wake wake = {{}, speed};
         for (int i = 0; i < 3; i++) {
             wake.path.start[i] = start[i];
             wake.path.delta[i] = end[i] - start[i];
-        }
-        // The player's own body stands between a third-person camera and the muzzle.
-        float eye[3];
-        if (players && BulletTime::Screen::Eye(eye)) {
-            wake.own = (std::max)(wake.own, std::hypot(start[0] - eye[0], start[1] - eye[1], start[2] - eye[2]) + 0.5f);
         }
         if (wake.path.Length() > 0.0f) {
             g_wakes.push_back(wake);
@@ -221,7 +215,7 @@ namespace {
         round.traced = to;
         float end[3];
         round.entry.path.At(to, end);
-        AddWake(start, end, round.speed, round.players);
+        AddWake(start, end, round.speed);
         if (g_manager == nullptr || Field<void*>(round.strategy, kTexture) == nullptr) {
             return;
         }
@@ -251,7 +245,7 @@ namespace {
         }
         // The player's rounds go by the player's time, as in the games this is after.
         const bool players = IsPlayers(strategy);
-        Round round{strategy, *entry, players ? g_speed * BulletTime::Player::Rate() : g_speed, players, 0.0f, first};
+        Round round{strategy, *entry, players ? g_speed * BulletTime::Player::Rate() : g_speed, 0.0f, first};
         FindMuzzle(strategy, entry->path, g_muzzle);
         g_shotSpeed = round.speed;
         const uint32_t countdown = Field<uint32_t>(strategy, kTracerCountdown);
@@ -265,7 +259,7 @@ namespace {
         } else {
             float end[3];
             round.entry.path.At(first, end);
-            AddWake(g_muzzle, end, round.speed, players);
+            AddWake(g_muzzle, end, round.speed);
         }
         g_rounds.push_back(round);
     }
@@ -337,26 +331,10 @@ namespace {
         return true;
     }
 
-    // Whether the eye sees the round a wake follows, or where it ended.
-    bool InSight(const BulletTime::Wake& wake, const float (&eye)[3]) {
-        float at[3];
-        wake.path.At((std::min)(wake.flown, wake.path.Length()), at);
-        Path sight = {{eye[0], eye[1], eye[2]}, {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]}};
-        const float far = sight.Length();
-        // Up to just short of the round, which may have ended on a wall.
-        return far <= wake.own + 1.0f || Look(sight, wake.own).first > far - 0.5f;
-    }
-
     // Moves the wakes on and hands them to the screen.
-    // shortcut: a whole wake is hidden or shown by whether its round is in sight, as the finished picture has
-    // no depth left to test; a wake half behind a wall needs the engine's linear depth.
     void MoveWakes(float seconds) {
-        float eye[3];
-        const bool seen = BulletTime::Screen::Eye(eye);
         for (BulletTime::Wake& wake : g_wakes) {
             wake.flown += wake.speed * seconds;
-            const float step = seen && InSight(wake, eye) ? 0.34f : -0.34f;
-            wake.shown = std::clamp(wake.shown + step, 0.0f, 1.0f);
         }
         std::erase_if(g_wakes, [](const BulletTime::Wake& wake) { return wake.Done(); });
         BulletTime::Screen::SetWakes(g_wakes);

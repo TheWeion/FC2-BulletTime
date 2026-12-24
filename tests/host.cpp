@@ -261,10 +261,15 @@ int main(int argc, char** argv) {
     assert(Field<double>(g_timer, 0x50) == 1.0 && std::fabs(Field<float>(g_world, 0x198) - 1.0f / 60.0f) < 1e-9f);
     std::puts("clock: ok");
 
-    int32_t voice[8] = {};
-    Sound::SetPitch(0.5f);
-    At<void(__cdecl*)(void*, int32_t*, int32_t)>(0xA66AA0)(nullptr, voice, 0);
-    assert(voice[0] == 0x8000);
+    // One with a place in the world, then the player's own gun.
+    alignas(4) uint8_t source[0x40] = {};
+    Sound::SetPitch(0.5f, 0.75f);
+    for (const int32_t pitch : {0x8000, 0xC000}) {
+        int32_t voice[8] = {};
+        At<void(__cdecl*)(void*, int32_t*, int32_t)>(0xA66AA0)(source, voice, 0);
+        assert(voice[0] == pitch);
+        source[0x38] = 1;
+    }
     std::puts("voice: ok");
 
     // Out of bullet time, and close up in it, a shot is the engine's own.

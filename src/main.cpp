@@ -35,8 +35,9 @@ namespace {
     // Real seconds to ease in and out, and for the pulse to fade.
     constexpr float kEase = 0.25f;
     constexpr float kPulse = 0.4f;
-    // Voices never go lower than this, about as low as the game itself pitches one.
-    constexpr float kLowest = 0.55f;
+    // The world's voices go no lower than this, about as low as the game itself pitches one, unless the
+    // player's do.
+    constexpr float kLowest = 0.6f;
 
     Meter g_meter;
     float g_amount = 0.0f;
@@ -67,8 +68,13 @@ namespace {
         const float speed = std::lerp(1.0f, g_slowest, amount);
         Clock::SetSpeed(speed);
         // Never slower than the rest.
-        Player::SetRate(g_playerRate ? std::lerp(1.0f, (std::max)(g_playerSpeed, g_slowest), amount) / speed : 1.0f);
-        Sound::SetPitch(g_sound ? std::lerp(1.0f, (std::max)(std::sqrt(g_slowest), kLowest), shown) : 1.0f);
+        const float slowestPlayer = g_playerRate ? (std::max)(g_playerSpeed, g_slowest) : g_slowest;
+        Player::SetRate(std::lerp(1.0f, slowestPlayer, amount) / speed);
+        // In third person the player's gun has a place like any other, so the world's voices follow the
+        // player's speed too, up to where they would no longer sound slowed.
+        const float lowest = (std::min)(slowestPlayer, (std::max)(std::sqrt(g_slowest), kLowest));
+        const float heard = g_sound ? shown : 0.0f;
+        Sound::SetPitch(std::lerp(1.0f, lowest, heard), std::lerp(1.0f, slowestPlayer, heard));
         Screen::Set(g_screen ? shown : 0.0f, g_pulse);
         Screen::SetGauge(g_meter.charge, g_gauge);
     }

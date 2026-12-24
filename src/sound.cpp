@@ -15,17 +15,24 @@
 #include <vector>
 
 namespace {
+    using BulletTime::Field;
+
     // DARE works out a playing voice's pitch, volume and place, positioned or not, into `out`, whose first
     // word is the pitch in 16.16 fixed point.
     using UpdateVoiceFn = void(__cdecl*)(void* voice, int32_t* out, int32_t kind);
     FCSE::Relocation<UpdateVoiceFn> g_updateVoice{FCSE::Uplay(0x00A66AA0)};
     UpdateVoiceFn g_originalUpdateVoice = nullptr;
 
-    std::atomic<float> g_pitch{1.0f};
+    // Its flags; the first is set for one with no place in the world, as the player's own gun has.
+    constexpr ptrdiff_t kVoiceFlags = 0x38;
+    constexpr uint8_t kUnplaced = 0x01;
+
+    std::atomic<float> g_worldPitch{1.0f};
+    std::atomic<float> g_playerPitch{1.0f};
 
     void __cdecl UpdateVoiceDetour(void* voice, int32_t* out, int32_t kind) {
         g_originalUpdateVoice(voice, out, kind);
-        const float pitch = g_pitch;
+        const float pitch = (Field<uint8_t>(voice, kVoiceFlags) & kUnplaced) != 0 ? g_playerPitch : g_worldPitch;
         if (pitch != 1.0f) {
             out[0] = static_cast<int32_t>(static_cast<float>(out[0]) * pitch);
         }
@@ -78,7 +85,10 @@ bool BulletTime::Sound::Install() {
     return true;
 }
 
-void BulletTime::Sound::SetPitch(float pitch) { g_pitch = pitch; }
+void BulletTime::Sound::SetPitch(float world, float player) {
+    g_worldPitch = world;
+    g_playerPitch = player;
+}
 
 void BulletTime::Sound::PlayWhoosh(bool in) {
     // Played from memory while the game goes on, so they are never freed.

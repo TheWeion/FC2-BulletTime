@@ -17,6 +17,9 @@ float4 main(float4 at : TEXCOORD0, float4 axes : TEXCOORD1, float4 tint : COLOR0
     colour.r = tex2D(frame, at.zw - bend * 0.88).r;
     colour.g = tex2D(frame, at.zw - bend).g;
     colour.b = tex2D(frame, at.zw - bend * 1.12).b;
+    // The gun is drawn after this, over a hole in the picture that must not be bent into view.
+    float3 still = tex2D(frame, at.zw).rgb;
+    colour = dot(colour, 1.0) > 0.0005 ? max(colour, still * 0.65) : still;
     // The crest catches the light on its upper side.
     colour *= 1.0 + wave * (0.24 - 0.20 * away.y);
     return float4(colour, saturate(envelope * tint.a * 3.0));

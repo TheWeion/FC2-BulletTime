@@ -17,10 +17,6 @@ struct Wake {
     float speed;
     // How far the round would be by now; it goes on past the end until the last ring has faded.
     float flown = 0.0f;
-    // Metres around the eye in which what hides the round is the shooter's own body or gun.
-    float own = 1.0f;
-    // Nought behind a wall to one in plain sight.
-    float shown = 1.0f;
 
     // Seconds of game time a ring lasts, and its radius in metres as it fades.
     static constexpr float kLife = 0.18f;
@@ -89,7 +85,7 @@ inline void AddRings(const Wake& wake, const float (&eye)[3], std::vector<Ring>&
         Ring ring;
         wake.path.At(at, ring.centre);
         ring.radius = (0.03f + (Wake::kRadius - 0.03f) * std::sqrt(age)) * (std::min)(0.15f + at / Wake::kOpening, 1.0f);
-        ring.strength = (1.0f - age * age) * wake.shown;
+        ring.strength = 1.0f - age * age;
         // Seen down the barrel they lie one over another, so each is fainter.
         const float along = Turn(ring, wake.path, eye);
         ring.strength *= 1.0f - 0.15f * along * along;
@@ -105,6 +101,20 @@ struct View {
     float up[3];
     float scaleX;
     float scaleY;
+    // The rows that take a point in the world to its depth in the scene's depth buffer.
+    float depth[2][4];
+
+    float SceneDepth(const float (&point)[3]) const {
+        // The world runs to thousands of metres, which leaves floats too few places.
+        double clip[2];
+        for (int row = 0; row < 2; row++) {
+            clip[row] = depth[row][3];
+            for (int i = 0; i < 3; i++) {
+                clip[row] += static_cast<double>(depth[row][i]) * point[i];
+            }
+        }
+        return static_cast<float>(std::clamp(clip[0] / clip[1], 0.0, 1.0));
+    }
 
     // Where a point is in the picture, nought to one from the top left; false behind the eye.
     bool Project(const float (&point)[3], float (&uv)[2], float& depth) const {

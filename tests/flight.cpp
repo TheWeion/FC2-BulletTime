@@ -64,7 +64,7 @@ int main() {
     assert(wake.Done() && rings.empty());
 
     // Looking along +Y: right of the middle and above it.
-    const BulletTime::View view = {{}, {0, 1, 0}, {1, 0, 0}, {0, 0, 1}, 1.0f, 2.0f};
+    const BulletTime::View view = {{}, {0, 1, 0}, {1, 0, 0}, {0, 0, 1}, 1.0f, 2.0f, {}};
     float uv[2], depth;
     assert(view.Project({1.0f, 10.0f, 1.0f}, uv, depth) && Near(uv[0], 0.55f) && Near(uv[1], 0.4f));
     assert(!view.Project({0.0f, -1.0f, 0.0f}, uv, depth));
