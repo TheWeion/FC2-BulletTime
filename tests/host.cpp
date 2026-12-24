@@ -146,7 +146,7 @@ namespace {
     void __fastcall FakeDestroy(uint8_t*, void*) {}
     void __cdecl FakeVoice(void*, int32_t* out, int32_t) { out[0] = 0x10000; }
     // The player's gun, its muzzle half a metre right of the shot, and the player.
-    alignas(16) uint8_t g_equipment[0x40], g_pawn[0x40], g_pawnData[0x400], g_playerEntity[0x40], g_gunEntity[0x40];
+    alignas(16) uint8_t g_equipment[0x40], g_pawn[0x40], g_pawnData[0x400], g_playerEntity[0x100], g_gunEntity[0x100];
     alignas(16) uint8_t g_gunProxy[0x10], g_playerProxy[0x10], g_terminal[0x10], g_implementation[0x10];
     bool g_playersGun = false;
     uint8_t* __cdecl FakeTerminal() { return g_terminal; }
@@ -210,6 +210,7 @@ namespace {
     }
     // Walks a list of two entities as the engine's loop does, noting the seconds each is given.
     float g_given[2] = {};
+    float g_tasksGiven[8] = {};
     const uint8_t* g_entities[2][2] = {{g_gunEntity, nullptr}, {g_playerEntity, nullptr}};
     void __fastcall FakeUpdateEntities(void*, void*, float seconds, uint32_t) {
         alignas(4) uint8_t stack[0x460] = {};
@@ -220,7 +221,19 @@ namespace {
             ctx.esp = reinterpret_cast<uintptr_t>(stack);
             g_mids.at(0x4E75C7)(&ctx);
             g_given[i] = Field<float>(stack, 0x45C);
-            UpdateAnimation(i, g_given[i]);
+            // One with a list has its animation run by the fourth task in it, the player's.
+            const auto* tasks = reinterpret_cast<const uint8_t* const*>(g_entities[i][1]);
+            for (int task = 0; tasks != nullptr && tasks[task] != nullptr; task++) {
+                ctx.edi = reinterpret_cast<uintptr_t>(tasks + task);
+                g_mids.at(0x4E75D4)(&ctx);
+                g_tasksGiven[task] = Field<float>(stack, 0x45C);
+                if (task == 3) {
+                    UpdateAnimation(i, g_tasksGiven[task]);
+                }
+            }
+            if (tasks == nullptr) {
+                UpdateAnimation(i, g_given[i]);
+            }
         }
     }
     // Eases a metre a second toward 4.
@@ -317,7 +330,7 @@ int main(int argc, char** argv) {
     api.Hook = &HookFn;
     api.MidHook = &MidHookFn;
     api.RegisterSettings = &RegisterFn;
-    assert(FCSE_Load(&api) && g_settings == 8 && g_mids.size() == 2);
+    assert(FCSE_Load(&api) && g_settings == 8 && g_mids.size() == 3);
     std::puts("load: ok");
 
     // The gauge's cue: the health bar's countdown, through the registry.
@@ -497,6 +510,35 @@ int main(int argc, char** argv) {
     const float left = g_entryRead - clock;
     frame();
     assert(same(update() - clock, left));
+    // Riding, the player is updated as a part of the car: they and their gun go by their own time, and the car
+    // and who sits beside them by the world's.
+    frame();
+    alignas(4) uint8_t car[0x100] = {}, passenger[0x100] = {}, part[8] = {}, hierarchy[0x40] = {}, kind = 0;
+    uint8_t* carried[] = {g_gunProxy};
+    Field<void*>(g_gunProxy, 0xC) = g_gunEntity;
+    Field<void*>(hierarchy, 0x2C) = carried;
+    Field<uint32_t>(hierarchy, 0x30) = 1;
+    Field<void*>(g_playerEntity, 0x78) = hierarchy;
+    Field<void*>(g_playerEntity, 0xC8) = car;
+    for (uint8_t* entity : {car, passenger, g_playerEntity, g_gunEntity}) {
+        Field<void*>(entity, 4) = &kind;
+    }
+    const uint8_t* tasks[] = {car + 4, part, g_playerEntity + 4, part, g_gunEntity + 4, part, passenger + 4, nullptr};
+    Field<void*>(car, 0xAC) = Field<void*>(car, 0xB8) = tasks;
+    g_entities[1][0] = car;
+    g_entities[1][1] = reinterpret_cast<const uint8_t*>(tasks);
+    const float ahead = ask(g_components[1]) - clock, others = g_read[0][0] - clock;
+    frame();
+    for (int task = 0; task < 7; task++) {
+        assert(same(g_tasksGiven[task], task >= 2 && task < 6 ? 0.02f : 0.01f));
+    }
+    assert(same(g_read[1][0] - clock, ahead + 0.01f) && same(ask(gun), g_read[1][0]));
+    assert(same(g_read[0][0] - clock, others));
+    Field<void*>(g_playerEntity, 0xC8) = g_playerEntity;
+    g_entities[1][0] = g_playerEntity;
+    g_entities[1][1] = nullptr;
+    frame();
+    assert(same(g_given[1], 0.02f) && same(g_read[1][0] - clock, ahead + 0.02f));
     std::puts("animation: ok");
     alignas(4) uint8_t listener[0x30] = {};
     Field<void*>(listener, 0x20) = g_pawn;

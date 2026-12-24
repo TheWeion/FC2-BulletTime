@@ -20,8 +20,7 @@ float Rate();
 // Whether what is being updated is the player or something they carry. The game thread only, as is the next.
 bool Updating();
 
-// While an entity is updated, the seconds it is given past the world's: nought for all but the player and
-// what they carry.
+// While Updating(), the seconds the player's own time is past the world's.
 float ExtraSeconds();
 
 }

@@ -25,6 +25,18 @@ namespace {
     FCSE::Relocation<uint8_t*> g_nextEntity{
         FCSE::Pattern("8B 7B 04 8B 37 3B F5 0F 84 ?? ?? ?? ?? 8B 47 04 8B 16 0F 18 08")};
     constexpr ptrdiff_t kSecondsArgument = 0x45C;
+    // And where it comes to that entity's next task, whose place in the entity's list is in EDI.
+    FCSE::Relocation<uint8_t*> g_nextTask{FCSE::Pattern("8B 47 04 8B 16 0F 18 08 8B 42 04 8B CE FF D0 84 C0 75 27")};
+    // An entity's lists of tasks, one a step, each ended by a null. What it carries is in them too: each
+    // entity's own task, a part of the entity, comes before its components' and those of what it carries.
+    constexpr ptrdiff_t kTasks = 0xAC;
+    constexpr ptrdiff_t kTasksSize = 0x0C;
+    constexpr ptrdiff_t kOwnTask = 0x04;
+    // The outermost entity it is carried by, itself if none; and what it carries, an array of proxies.
+    constexpr ptrdiff_t kOutermost = 0xC8;
+    constexpr ptrdiff_t kHierarchy = 0x78;
+    constexpr ptrdiff_t kCarried = 0x2C;
+    constexpr ptrdiff_t kCarriedCount = 0x30;
 
     // CPawnInputListener::UpdateSpeed: eases the velocity the player wants, which the physics moves them at
     // in the game's time. The listener's pawn, the pawn's data, and the velocity in it.
@@ -47,28 +59,79 @@ namespace {
 
     float g_rate = 1.0f;
     float g_seconds = 0.0f;
-    float g_extra = 0.0f;
     bool g_updating = false;
     const uint8_t* g_player = nullptr;
+    uint32_t g_step = 0;
+    // The player's part of the list of what they ride in, while that is updated.
+    const uint8_t* const* g_tasksBegin = nullptr;
+    const uint8_t* const* g_tasksEnd = nullptr;
     // The rate the wanted velocity is at, and whose it is.
     float g_velocityRate = 1.0f;
     const uint8_t* g_velocityPawn = nullptr;
 
     void __fastcall UpdateEntitiesDetour(void* system, void* unused, float seconds, uint32_t step) {
         g_seconds = seconds;
+        g_step = step;
         g_player = BulletTime::Player::Entity();
         g_originalUpdateEntities(system, unused, seconds, step);
         g_player = nullptr;
-        g_extra = 0.0f;
+        g_tasksBegin = g_tasksEnd = nullptr;
         g_updating = false;
     }
 
-    // At the wheel the player is one of the car's own children, so the car keeps the world's time.
+    void SetUpdating(FCSE_MidHookContext* ctx, bool updating) {
+        g_updating = updating;
+        *reinterpret_cast<float*>(ctx->esp + kSecondsArgument) = updating ? g_seconds * g_rate : g_seconds;
+    }
+
+    bool Carries(const uint8_t* entity, const uint8_t* other) {
+        if (entity == other) {
+            return true;
+        }
+        const uint8_t* hierarchy = entity != nullptr ? Field<const uint8_t*>(entity, kHierarchy) : nullptr;
+        const uint32_t count = hierarchy != nullptr ? Field<uint32_t>(hierarchy, kCarriedCount) : 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint8_t* proxy = Field<const uint8_t* const*>(hierarchy, kCarried)[i];
+            if (proxy != nullptr && Carries(Field<const uint8_t*>(proxy, kProxyEntity), other)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // At the wheel the player's tasks are in the car's list: they get the player's time, the car the world's.
+    void FindTasks(const uint8_t* outermost) {
+        const uint8_t* const* task = Field<const uint8_t* const*>(outermost, kTasks + g_step * kTasksSize);
+        while (task != nullptr && *task != nullptr && *task != g_player + kOwnTask) {
+            ++task;
+        }
+        if (task == nullptr || *task == nullptr) {
+            return;
+        }
+        g_tasksBegin = task;
+        const void* entityTask = Field<const void*>(*task, 0);
+        while (*task != nullptr && (Field<const void*>(*task, 0) != entityTask || Carries(g_player, *task - kOwnTask))) {
+            ++task;
+        }
+        g_tasksEnd = task;
+    }
+
     void OnNextEntity(FCSE_MidHookContext* ctx) {
         if (g_player != nullptr) {
-            g_updating = *reinterpret_cast<const uint8_t* const*>(ctx->ebx) == g_player;
-            g_extra = g_updating ? g_seconds * (g_rate - 1.0f) : 0.0f;
-            *reinterpret_cast<float*>(ctx->esp + kSecondsArgument) = g_seconds + g_extra;
+            const uint8_t* entity = *reinterpret_cast<const uint8_t* const*>(ctx->ebx);
+            g_tasksBegin = g_tasksEnd = nullptr;
+            if (entity != g_player && entity == Field<const uint8_t*>(g_player, kOutermost)) {
+                FindTasks(entity);
+            }
+            SetUpdating(ctx, entity == g_player);
+        }
+    }
+
+    // The loop leaves a list for a job and comes back partway, so each task is told by its place.
+    void OnNextTask(FCSE_MidHookContext* ctx) {
+        if (g_tasksBegin != nullptr) {
+            const auto* task = reinterpret_cast<const uint8_t* const*>(ctx->edi);
+            SetUpdating(ctx, task >= g_tasksBegin && task < g_tasksEnd);
         }
     }
 
@@ -118,6 +181,9 @@ bool BulletTime::Player::Install() {
         FCSE::Logf("player: how entities are updated was not found, so the player is slowed as much as everyone");
         return false;
     }
+    if (!g_nextTask || !FCSE::ApiPointer()->MidHook(g_nextTask.get(), &OnNextTask)) {
+        FCSE::Logf("player: an entity's tasks were not found, so the player is as slow as everyone in a vehicle");
+    }
     if (!Hook(g_updateSpeed, &UpdateSpeedDetour, &g_originalUpdateSpeed)) {
         FCSE::Logf("player: the player's speed cannot be hooked, so they walk as slowly as everyone");
     }
@@ -142,4 +208,4 @@ float BulletTime::Player::Rate() { return g_rate; }
 
 bool BulletTime::Player::Updating() { return g_updating; }
 
-float BulletTime::Player::ExtraSeconds() { return g_extra; }
+float BulletTime::Player::ExtraSeconds() { return g_updating ? g_seconds * (g_rate - 1.0f) : 0.0f; }
