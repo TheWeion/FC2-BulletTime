@@ -2,10 +2,12 @@
 
 #include "engine.h"
 #include "flight.h"
+#include "player.h"
 #include "screen.h"
 #include "wake.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace {
@@ -56,6 +58,25 @@ namespace {
     constexpr ptrdiff_t kTracerCountdown = 0x168;
     constexpr ptrdiff_t kTracerWidth = 0x4EC;
 
+    // The gun, whose wielder is a pawn component or null; the proxy a component holds, and the entity in it.
+    using WielderFn = const uint8_t*(__fastcall*)(const uint8_t* gun);
+    FCSE::Relocation<WielderFn> g_wielder{FCSE::Uplay(0x00156BA0)};
+    constexpr ptrdiff_t kGun = 0x40;
+    constexpr ptrdiff_t kProxy = 0x08;
+    constexpr ptrdiff_t kProxyEntity = 0x0C;
+
+    // The gun's muzzle, as the engine finds it for its own tracers: the entity is locked, and its graphic
+    // component gives a bone's place in the world, a 4x4 matrix the engine writes with aligned stores. The
+    // bone's index is the strategy's, below nought for none.
+    using LockFn = void(__fastcall*)(uint8_t* entity);
+    using GraphicFn = uint8_t*(__fastcall*)(uint8_t* entity);
+    using BoneFn = void(__fastcall*)(uint8_t* graphic, void* unused, int32_t bone, float* matrix);
+    FCSE::Relocation<LockFn> g_lock{FCSE::Uplay(0x004DD4F0)};
+    FCSE::Relocation<GraphicFn> g_graphic{FCSE::Uplay(0x00060BA0)};
+    FCSE::Relocation<BoneFn> g_bone{FCSE::Uplay(0x0051D2F0)};
+    constexpr ptrdiff_t kMuzzleBone = 0x54;
+    constexpr int kPlaceRow = 12;
+
     // The physics system: the result of a delayed ray, by handle, and a ray cast at once.
     using ResultFn = const RayHits*(__fastcall*)(void* system, void* unused, uint32_t handle);
     using CastFn = void(__fastcall*)(void* system, void* unused, const float* from, const float* delta,
@@ -97,7 +118,9 @@ namespace {
     // A streak short and wide enough to look like a bullet, not a beam.
     constexpr float kStreakLength = 3.0f;
     constexpr float kStreakWidth = 0.03f;
-    // Where a tracer the engine leaves out starts, from the eye: ahead, right and down, about the muzzle.
+    // A muzzle further than this from where the shot starts is not to be trusted.
+    constexpr float kFarthestMuzzle = 3.0f;
+    // About where one is without it, from the eye: ahead, right and down.
     constexpr float kMuzzle[3] = {0.8f, 0.12f, 0.1f};
     // More rounds in the air than this and the rest hit at once: each casts a ray every frame.
     constexpr size_t kMostRounds = 256;
@@ -106,6 +129,9 @@ namespace {
         // The gun's strategy, or null once the gun is gone.
         uint8_t* strategy;
         Entry entry;
+        // Metres in a second of game time.
+        float speed;
+        bool players;
         float flown;
         // How far its tracer goes.
         float traced;
@@ -122,11 +148,12 @@ namespace {
     // While it is, what the round's handle gives for its ray.
     uint32_t g_handle = 0;
     RayHits g_hits = {};
-    // Metres around the eye in which a hit is the player's own body.
-    constexpr float kOwnBody = 1.0f;
-
-    // Whether the shot part left a tracer, and the manager it is left with, once that has run a frame.
+    // While the shot part runs, where its tracer is to start and how fast it goes, and whether the engine
+    // left one.
+    float g_muzzle[3] = {};
+    float g_shotSpeed = 0.0f;
     bool g_traced = false;
+    // The manager tracers are left with, once it has run a frame.
     uint8_t* g_manager = nullptr;
 
     // Runs ApplyDelayBullet, other plugins' hooks and all, for one part of a round.
@@ -138,11 +165,49 @@ namespace {
         g_part = Part::Whole;
     }
 
-    void AddWake(const float* start, const float* end) {
-        BulletTime::Wake wake = {{}, g_speed};
+    uint8_t* EntityOf(const uint8_t* component) {
+        const uint8_t* proxy = component != nullptr ? Field<const uint8_t*>(component, kProxy) : nullptr;
+        return proxy != nullptr ? Field<uint8_t*>(proxy, kProxyEntity) : nullptr;
+    }
+
+    bool IsPlayers(const uint8_t* strategy) {
+        const uint8_t* gun = Field<const uint8_t*>(strategy, kGun);
+        const uint8_t* shooter = gun != nullptr && g_wielder ? EntityOf(g_wielder(gun)) : nullptr;
+        return shooter != nullptr && shooter == BulletTime::Player::Entity();
+    }
+
+    // Where the gun's muzzle is, or about where it would be.
+    void FindMuzzle(const uint8_t* strategy, const Path& path, float (&muzzle)[3]) {
+        path.Beside(kMuzzle, muzzle);
+        const int32_t bone = Field<int32_t>(strategy, kMuzzleBone);
+        uint8_t* entity = EntityOf(Field<const uint8_t*>(strategy, kGun));
+        if (bone < 0 || entity == nullptr || !g_lock || !g_graphic || !g_bone) {
+            return;
+        }
+        g_lock(entity);
+        uint8_t* graphic = g_graphic(entity);
+        if (graphic == nullptr) {
+            return;
+        }
+        alignas(16) float matrix[16] = {};
+        g_bone(graphic, nullptr, bone, matrix);
+        const float* place = matrix + kPlaceRow;
+        if (std::hypot(place[0] - path.start[0], place[1] - path.start[1], place[2] - path.start[2]) <
+            kFarthestMuzzle) {
+            std::copy_n(place, 3, muzzle);
+        }
+    }
+
+    void AddWake(const float* start, const float* end, float speed, bool players) {
+        BulletTime::Wake wake = {{}, speed};
         for (int i = 0; i < 3; i++) {
             wake.path.start[i] = start[i];
             wake.path.delta[i] = end[i] - start[i];
+        }
+        // The player's own body stands between a third-person camera and the muzzle.
+        float eye[3];
+        if (players && BulletTime::Screen::Eye(eye)) {
+            wake.own = (std::max)(wake.own, std::hypot(start[0] - eye[0], start[1] - eye[1], start[2] - eye[2]) + 0.5f);
         }
         if (wake.path.Length() > 0.0f) {
             g_wakes.push_back(wake);
@@ -156,12 +221,12 @@ namespace {
         round.traced = to;
         float end[3];
         round.entry.path.At(to, end);
-        AddWake(start, end);
+        AddWake(start, end, round.speed, round.players);
         if (g_manager == nullptr || Field<void*>(round.strategy, kTexture) == nullptr) {
             return;
         }
         const uint8_t* properties = Field<uint8_t*>(round.strategy, kProperties);
-        g_addTrace(g_manager, nullptr, start, end, g_speed, kStreakLength, 0.0f,
+        g_addTrace(g_manager, nullptr, start, end, round.speed, kStreakLength, 0.0f,
                    (std::max)(Field<float>(properties, kTracerWidth), kStreakWidth), round.strategy + kTexture,
                    round.strategy + kDistortionTexture);
     }
@@ -184,7 +249,11 @@ namespace {
         for (float& axis : shot.path.delta) {
             axis *= first / entry->path.Length();
         }
-        Round round{strategy, *entry, 0.0f, first};
+        // The player's rounds go by the player's time, as in the games this is after.
+        const bool players = IsPlayers(strategy);
+        Round round{strategy, *entry, players ? g_speed * BulletTime::Player::Rate() : g_speed, players, 0.0f, first};
+        FindMuzzle(strategy, entry->path, g_muzzle);
+        g_shotSpeed = round.speed;
         const uint32_t countdown = Field<uint32_t>(strategy, kTracerCountdown);
         Field<uint32_t>(strategy, kTracerCountdown) = 1;
         g_traced = false;
@@ -192,9 +261,11 @@ namespace {
         Field<uint32_t>(strategy, kTracerCountdown) = countdown;
         // The engine leaves none for a shooter in first person.
         if (!g_traced) {
-            float start[3];
-            round.entry.path.Beside(kMuzzle, start);
-            Trace(round, start, first);
+            Trace(round, g_muzzle, first);
+        } else {
+            float end[3];
+            round.entry.path.At(first, end);
+            AddWake(g_muzzle, end, round.speed, players);
         }
         g_rounds.push_back(round);
     }
@@ -223,8 +294,9 @@ namespace {
                                    const void* distortionTexture) {
         if (g_part == Part::Shot) {
             g_traced = true;
-            AddWake(start, end);
-            speed = g_speed;
+            // The engine starts it some way along the barrel, which a lowered gun points at the ground.
+            start = g_muzzle;
+            speed = g_shotSpeed;
             length = (std::min)(length, kStreakLength);
             width = (std::max)(width, kStreakWidth);
         }
@@ -246,7 +318,7 @@ namespace {
     // Flies one round for `seconds`; false when it is done.
     bool Fly(Round& round, float seconds) {
         const Ahead ahead = Look(round.entry.path, round.flown - kSlack);
-        const float to = round.flown + g_speed * seconds;
+        const float to = round.flown + round.speed * seconds;
         if (ahead.count > 0 && ahead.first <= to) {
             // The engine's walk through the hits does the rest: what the round pierces, whom it hurts.
             Run(Part::Impact, round.strategy, round.entry, {ahead.hits.data(), ahead.count, kBorrowed});
@@ -272,7 +344,7 @@ namespace {
         Path sight = {{eye[0], eye[1], eye[2]}, {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]}};
         const float far = sight.Length();
         // Up to just short of the round, which may have ended on a wall.
-        return far <= 2.0f * kOwnBody || Look(sight, kOwnBody).first > far - 0.5f;
+        return far <= wake.own + 1.0f || Look(sight, wake.own).first > far - 0.5f;
     }
 
     // Moves the wakes on and hands them to the screen.

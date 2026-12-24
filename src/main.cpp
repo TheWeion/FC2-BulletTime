@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "hud.h"
 #include "meter.h"
+#include "player.h"
 #include "rounds.h"
 #include "screen.h"
 #include "sound.h"
@@ -25,6 +26,7 @@ namespace {
 
     int g_key = kKeys[0];
     float g_slowest = 0.3f;
+    float g_playerSpeed = 0.6f;
     float g_duration = 6.0f;
     bool g_screen = true;
     bool g_sound = true;
@@ -41,6 +43,7 @@ namespace {
     float g_pulse = 0.0f;
     float g_gauge = 0.0f;
     bool g_down = false;
+    bool g_playerRate = false;
 
     // CXGame, once a frame and as the world unloads.
     using GameFn = void(__fastcall*)(void* game, void* unused);
@@ -48,22 +51,6 @@ namespace {
     FCSE::Relocation<GameFn> g_unloadWorld{FCSE::Uplay(0x00658AF0)};
     GameFn g_originalUpdate = nullptr;
     GameFn g_originalUnloadWorld = nullptr;
-
-    // The local player's terminal; its implementation, which holds the proxy of the player's entity; and
-    // the entity in the proxy.
-    using GetTerminalFn = uint8_t*(__cdecl*)();
-    FCSE::Relocation<GetTerminalFn> g_getTerminal{FCSE::Uplay(0x00831870)};
-    constexpr ptrdiff_t kImplementation = 0x04;
-    constexpr ptrdiff_t kPlayerProxy = 0x08;
-    constexpr ptrdiff_t kProxyEntity = 0x0C;
-
-    bool HasPlayer() {
-        const uint8_t* at = g_getTerminal();
-        for (const ptrdiff_t offset : {kImplementation, kPlayerProxy, kProxyEntity}) {
-            at = at != nullptr ? Field<const uint8_t*>(at, offset) : nullptr;
-        }
-        return at != nullptr;
-    }
 
     // Whether the key went down since last asked, with the game in front.
     bool Pressed() {
@@ -77,7 +64,10 @@ namespace {
 
     // Puts the game at `amount` of bullet time; `shown` is nought where a menu covers it.
     void Apply(float amount, float shown) {
-        Clock::SetSpeed(std::lerp(1.0f, g_slowest, amount));
+        const float speed = std::lerp(1.0f, g_slowest, amount);
+        Clock::SetSpeed(speed);
+        // Never slower than the rest.
+        Player::SetRate(g_playerRate ? std::lerp(1.0f, (std::max)(g_playerSpeed, g_slowest), amount) / speed : 1.0f);
         Sound::SetPitch(g_sound ? std::lerp(1.0f, (std::max)(std::sqrt(g_slowest), kLowest), shown) : 1.0f);
         Screen::Set(g_screen ? shown : 0.0f, g_pulse);
         Screen::SetGauge(g_meter.charge, g_gauge);
@@ -94,7 +84,7 @@ namespace {
 
     void Tick(float seconds) {
         const bool pressed = Pressed();
-        if (!HasPlayer()) {
+        if (Player::Entity() == nullptr) {
             Stop();
             return;
         }
@@ -141,6 +131,7 @@ namespace {
 
     void OnKey(const FCSE_SettingValue* value, void*) { g_key = kKeys[value->asChoice]; }
     void OnSlowest(const FCSE_SettingValue* value, void*) { g_slowest = static_cast<float>(value->asSlider) / 100.0f; }
+    void OnPlayerSpeed(const FCSE_SettingValue* value, void*) { g_playerSpeed = static_cast<float>(value->asSlider) / 100.0f; }
     void OnDuration(const FCSE_SettingValue* value, void*) { g_duration = static_cast<float>(value->asSlider); }
     void OnRoundSpeed(const FCSE_SettingValue* value, void*) { Rounds::SetSpeed(static_cast<float>(value->asSlider)); }
     void OnScreen(const FCSE_SettingValue* value, void*) { g_screen = value->asCheckbox; }
@@ -155,7 +146,7 @@ extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
         }
         return false;
     }
-    if (!FCSE::Bind(api) || !g_update || !g_unloadWorld || !g_getTerminal) {
+    if (!FCSE::Bind(api) || !g_update || !g_unloadWorld) {
         api->Log("FC2 Bullet Time does not know this build of the game, not loading");
         return false;
     }
@@ -163,6 +154,7 @@ extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
         return false;
     }
     // A hook is live from here, so the plugin has to stay loaded whatever happens next.
+    g_playerRate = Player::Install();
     Rounds::Install();
     Sound::Install();
     Screen::Install();
@@ -170,6 +162,7 @@ extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
     const FCSE_Setting settings[] = {
         {"Key", FCSE_CHOICE(0), &OnKey, nullptr, kKeyNames, std::size(kKeyNames), 0, 0, nullptr, 0, 0},
         {"Game speed (%)", FCSE_SLIDER(30), &OnSlowest, nullptr, nullptr, 0, 10, 75, nullptr, 0, 0},
+        {"Player speed (%)", FCSE_SLIDER(60), &OnPlayerSpeed, nullptr, nullptr, 0, 10, 100, nullptr, 0, 0},
         {"Duration (s)", FCSE_SLIDER(6), &OnDuration, nullptr, nullptr, 0, 1, 30, nullptr, 0, 0},
         {"Bullet speed (m/s)", FCSE_SLIDER(150), &OnRoundSpeed, nullptr, nullptr, 0, 50, 400, nullptr, 0, 0},
         {"Screen effects", FCSE_CHECKBOX(true), &OnScreen, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},

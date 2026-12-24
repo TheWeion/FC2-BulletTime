@@ -50,15 +50,15 @@ int main() {
     std::vector<BulletTime::Ring> rings;
     wake.flown = 12.1f;
     AddRings(wake, eye, rings);
-    assert(rings.size() == 16 && Near(rings[1].centre[1], 0.8f) && rings[1].radius > rings[9].radius);
+    assert(rings.size() == 16 && Near(rings[1].centre[1], 0.8f) && rings[9].radius > rings[14].radius && rings[0].radius < 0.08f);
     for (const BulletTime::Ring& ring : rings) {
         const auto& [a, b] = ring.axes;
         assert(Near(std::hypot(a[0], a[1], a[2]), 1.0f) && Near(std::hypot(b[0], b[1], b[2]), 1.0f));
         assert(Near(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], 0.0f));
     }
-    wake.flown = 62.9f;
+    wake.flown = 56.9f;
     assert(!wake.Done());
-    wake.flown = 63.1f;
+    wake.flown = 57.1f;
     rings.clear();
     AddRings(wake, eye, rings);
     assert(wake.Done() && rings.empty());

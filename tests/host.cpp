@@ -5,6 +5,7 @@
 #include "flight.h"
 #include "rounds.h"
 #include "hud.h"
+#include "player.h"
 #include "sound.h"
 
 #include <windows.h>
@@ -138,6 +139,38 @@ namespace {
     void __fastcall FakeUpdateTraces(uint8_t*, void*, float, uint32_t) {}
     void __fastcall FakeDestroy(uint8_t*, void*) {}
     void __cdecl FakeVoice(void*, int32_t* out, int32_t) { out[0] = 0x10000; }
+    // The player's gun, its muzzle half a metre right of the shot, and the player.
+    alignas(16) uint8_t g_equipment[0x40], g_pawn[0x40], g_pawnData[0x200], g_playerEntity[0x40], g_gunEntity[0x40];
+    alignas(16) uint8_t g_gunProxy[0x10], g_playerProxy[0x10], g_terminal[0x10], g_implementation[0x10];
+    bool g_playersGun = false;
+    uint8_t* __cdecl FakeTerminal() { return g_terminal; }
+    const uint8_t* __fastcall FakeWielder(const uint8_t*) { return g_playersGun ? g_pawn : nullptr; }
+    void __fastcall FakeLock(uint8_t*) {}
+    uint8_t* __fastcall FakeGraphic(uint8_t* entity) { return entity; }
+    void __fastcall FakeBone(uint8_t* graphic, void*, int32_t bone, float* matrix) {
+        assert(graphic == g_gunEntity && bone == 3 && reinterpret_cast<uintptr_t>(matrix) % 16 == 0);
+        matrix[12] = 0.5f;
+        matrix[13] = -0.5f;
+    }
+    // Walks a list of two entities as the engine's loop does, noting the seconds each is given.
+    float g_given[2] = {};
+    const uint8_t* g_entities[2][2] = {{g_gunEntity, nullptr}, {g_playerEntity, nullptr}};
+    void __fastcall FakeUpdateEntities(void*, void*, float seconds, uint32_t) {
+        alignas(4) uint8_t stack[0x460] = {};
+        Field<float>(stack, 0x45C) = seconds;
+        for (int i = 0; i < 2; i++) {
+            FCSE_MidHookContext ctx = {};
+            ctx.ebx = reinterpret_cast<uintptr_t>(g_entities[i]);
+            ctx.esp = reinterpret_cast<uintptr_t>(stack);
+            g_mids.at(0x4E75C7)(&ctx);
+            g_given[i] = Field<float>(stack, 0x45C);
+        }
+    }
+    // Eases a metre a second toward 4.
+    void __fastcall FakeSpeed(uint8_t*, void*) {
+        float& speed = Field<float>(g_pawnData, 0x1F0);
+        speed = (std::min)(speed + 1.0f, 4.0f);
+    }
     double g_lookSeconds = 0.0;
     void __fastcall FakeLook(uint8_t*, void*) { g_lookSeconds = Field<double>(g_timer, 0x38); }
 
@@ -167,7 +200,23 @@ int main(int argc, char** argv) {
     g_fakes = {{0x115680, reinterpret_cast<void*>(&FakeApply)},     {0x48DD50, reinterpret_cast<void*>(&FakeResult)},
                {0x102530, reinterpret_cast<void*>(&FakeAddTrace)},  {0x1022D0, reinterpret_cast<void*>(&FakeUpdateTraces)},
                {0x111B00, reinterpret_cast<void*>(&FakeDestroy)},   {0xA66AA0, reinterpret_cast<void*>(&FakeVoice)},
-               {0x143C40, reinterpret_cast<void*>(&FakeLook)}};
+               {0x143C40, reinterpret_cast<void*>(&FakeLook)},
+               {0x4E7480, reinterpret_cast<void*>(&FakeUpdateEntities)},
+               {0x143DE0, reinterpret_cast<void*>(&FakeSpeed)}};
+    Jump(g_base + 0x831870, reinterpret_cast<void*>(&FakeTerminal));
+    Jump(g_base + 0x156BA0, reinterpret_cast<void*>(&FakeWielder));
+    Jump(g_base + 0x4DD4F0, reinterpret_cast<void*>(&FakeLock));
+    Jump(g_base + 0x60BA0, reinterpret_cast<void*>(&FakeGraphic));
+    Jump(g_base + 0x51D2F0, reinterpret_cast<void*>(&FakeBone));
+    Field<void*>(g_terminal, 4) = g_implementation;
+    Field<void*>(g_implementation, 8) = g_playerProxy;
+    Field<void*>(g_playerProxy, 0xC) = g_playerEntity;
+    Field<void*>(g_pawn, 8) = g_playerProxy;
+    Field<void*>(g_pawn, 0x10) = g_pawnData;
+    Field<void*>(g_gunProxy, 0xC) = g_gunEntity;
+    Field<void*>(g_equipment, 8) = g_gunProxy;
+    Field<void*>(g_gun, 0x40) = g_equipment;
+    Field<int32_t>(g_gun, 0x54) = 3;
     Jump(g_base + 0x48DD30, reinterpret_cast<void*>(&FakeCast));
     *At<void**>(0x1613D60) = g_system;
     *At<void**>(0x1606360) = g_timer;
@@ -189,7 +238,7 @@ int main(int argc, char** argv) {
     api.Hook = &HookFn;
     api.MidHook = &MidHookFn;
     api.RegisterSettings = &RegisterFn;
-    assert(FCSE_Load(&api) && g_settings == 7 && g_mids.size() == 1);
+    assert(FCSE_Load(&api) && g_settings == 8 && g_mids.size() == 2);
     std::puts("load: ok");
 
     // The gauge's cue: the health bar's countdown, through the registry.
@@ -278,4 +327,39 @@ int main(int argc, char** argv) {
     Frame(0.3f);
     assert(g_applied.size() == 3);
     std::puts("gun destroyed: ok");
+
+    // The player at twice the world's time: their entity alone gets more seconds, they walk twice as fast
+    // without speeding up quicker each frame, and their rounds fly twice as fast, from the muzzle.
+    const auto updateEntities = At<void(__fastcall*)(void*, void*, float, uint32_t)>(0x4E7480);
+    updateEntities(nullptr, nullptr, 0.01f, 0);
+    assert(std::fabs(g_given[0] - 0.01f) < 1e-6f && std::fabs(g_given[1] - 0.01f) < 1e-6f);
+    Player::SetRate(2.0f);
+    updateEntities(nullptr, nullptr, 0.01f, 0);
+    assert(std::fabs(g_given[0] - 0.01f) < 1e-6f && std::fabs(g_given[1] - 0.02f) < 1e-6f);
+    alignas(4) uint8_t listener[0x30] = {};
+    Field<void*>(listener, 0x20) = g_pawn;
+    const auto updateSpeed = At<void(__fastcall*)(uint8_t*, void*)>(0x143DE0);
+    const float& speed = Field<float>(g_pawnData, 0x1F0);
+    updateSpeed(listener, nullptr);
+    assert(speed == 2.0f);
+    updateSpeed(listener, nullptr);
+    assert(speed == 4.0f);
+    Player::SetRate(1.0f);
+    updateSpeed(listener, nullptr);
+    assert(speed == 3.0f);
+    Player::SetRate(2.0f);
+    g_dieOnImpact = false;
+    g_playersGun = true;
+    Reset();
+    Fire();
+    assert(g_traces.size() == 1 && g_traces[0].speed == 300.0f && g_traces[0].start[1] == -0.5f);
+    Frame(0.11f);
+    assert(g_applied.size() == 2);
+    g_playersGun = false;
+    Reset();
+    Fire();
+    assert(g_traces[0].speed == 150.0f);
+    Frame(0.11f);
+    assert(g_applied.size() == 1);
+    std::puts("player: ok");
 }

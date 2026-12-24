@@ -191,11 +191,11 @@ namespace {
         for (const Ring& ring : g_rings) {
             float middle[2];
             float depth;
-            // One at the eye would fill the screen, so it comes in over the first metres.
-            if (!view.Project(ring.centre, middle, depth) || depth < 0.8f) {
+            // One at the eye would fill the screen, so it comes in over the first metre.
+            if (!view.Project(ring.centre, middle, depth) || depth < 0.4f) {
                 continue;
             }
-            const float strength = ring.strength * amount * (std::min)((depth - 0.8f) / 1.5f, 1.0f);
+            const float strength = ring.strength * amount * (std::min)((depth - 0.4f) / 1.0f, 1.0f);
             float axes[2][2] = {};
             bool inFront = true;
             for (int side = 0; side < 2; side++) {

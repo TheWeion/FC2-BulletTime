@@ -17,12 +17,16 @@ struct Wake {
     float speed;
     // How far the round would be by now; it goes on past the end until the last ring has faded.
     float flown = 0.0f;
+    // Metres around the eye in which what hides the round is the shooter's own body or gun.
+    float own = 1.0f;
     // Nought behind a wall to one in plain sight.
     float shown = 1.0f;
 
     // Seconds of game time a ring lasts, and its radius in metres as it fades.
-    static constexpr float kLife = 0.22f;
-    static constexpr float kRadius = 0.7f;
+    static constexpr float kLife = 0.18f;
+    static constexpr float kRadius = 0.45f;
+    // Metres from the muzzle over which rings open out to their full size.
+    static constexpr float kOpening = 2.5f;
     // Metres between rings, further when a fast round would leave more than kMostRings of them.
     static constexpr float kSpacing = 0.8f;
     static constexpr float kMostRings = 45.0f;
@@ -39,8 +43,9 @@ struct Ring {
     float strength;
 };
 
-// Turns the ring halfway from facing along `path` to facing the eye.
-inline void Turn(Ring& ring, const Path& path, const float (&eye)[3]) {
+// Turns the ring halfway from facing along `path` to facing the eye, and gives how nearly the two agree:
+// one looking down the path, nought from its side.
+inline float Turn(Ring& ring, const Path& path, const float (&eye)[3]) {
     float back[3];
     for (int i = 0; i < 3; i++) {
         back[i] = eye[i] - ring.centre[i];
@@ -70,6 +75,7 @@ inline void Turn(Ring& ring, const Path& path, const float (&eye)[3]) {
     b[0] = normal[1] * a[2] - normal[2] * a[1];
     b[1] = normal[2] * a[0] - normal[0] * a[2];
     b[2] = normal[0] * a[1] - normal[1] * a[0];
+    return (std::min)(std::fabs(dot) / (path.Length() * away), 1.0f);
 }
 
 // Adds the wake's rings as seen from `eye`.
@@ -82,9 +88,11 @@ inline void AddRings(const Wake& wake, const float (&eye)[3], std::vector<Ring>&
         const float age = std::clamp((wake.flown - at) / wake.Trail(), 0.0f, 1.0f);
         Ring ring;
         wake.path.At(at, ring.centre);
-        ring.radius = 0.05f + (Wake::kRadius - 0.05f) * std::sqrt(age);
+        ring.radius = (0.03f + (Wake::kRadius - 0.03f) * std::sqrt(age)) * (std::min)(0.15f + at / Wake::kOpening, 1.0f);
         ring.strength = (1.0f - age * age) * wake.shown;
-        Turn(ring, wake.path, eye);
+        // Seen down the barrel they lie one over another, so each is fainter.
+        const float along = Turn(ring, wake.path, eye);
+        ring.strength *= 1.0f - 0.15f * along * along;
         rings.push_back(ring);
     }
 }
