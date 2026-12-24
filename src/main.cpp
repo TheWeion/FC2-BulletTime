@@ -78,7 +78,8 @@ namespace {
     // Puts the game at `amount` of bullet time; `shown` is nought where a menu covers it.
     void Apply(float amount, float shown) {
         const float speed = std::lerp(1.0f, g_slowest, amount);
-        Clock::SetSpeed(speed);
+        // The menus go by the clock's scale even while the game is paused.
+        Clock::SetSpeed(Clock::Paused() ? 1.0f : speed);
         // Never slower than the rest.
         const float slowestPlayer = g_playerRate ? (std::max)(g_playerSpeed, g_slowest) : g_slowest;
         Player::SetRate(std::lerp(1.0f, slowestPlayer, amount) / speed);
