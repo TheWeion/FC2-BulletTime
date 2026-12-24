@@ -4,6 +4,7 @@
 #include "engine.h"
 #include "flight.h"
 #include "rounds.h"
+#include "hud.h"
 #include "sound.h"
 
 #include <windows.h>
@@ -188,8 +189,19 @@ int main(int argc, char** argv) {
     api.Hook = &HookFn;
     api.MidHook = &MidHookFn;
     api.RegisterSettings = &RegisterFn;
-    assert(FCSE_Load(&api) && g_settings == 6 && g_mids.size() == 1);
+    assert(FCSE_Load(&api) && g_settings == 7 && g_mids.size() == 1);
     std::puts("load: ok");
+
+    // The gauge's cue: the health bar's countdown, through the registry.
+    alignas(4) uint8_t registry[0x10] = {}, hud[0x300] = {};
+    assert(!Hud::Shown());
+    *At<void**>(0x16454D0) = registry;
+    assert(!Hud::Shown());
+    Field<void*>(registry, 8) = hud + 0x74;
+    assert(!Hud::Shown());
+    Field<float>(hud, 0x298) = 3.0f;
+    assert(Hud::Shown());
+    std::puts("hud: ok");
 
     // The clock: slowed with the physics step, the look on real time, and all of it put back.
     Clock::SetSpeed(0.25f);

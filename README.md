@@ -6,7 +6,9 @@ An [FCSE](https://github.com/jbebe/farcry-sdk/tree/main/tools/FCSE) plugin for F
 
 - **Slow motion** (`clock.cpp`). The game's clock has a scale nothing else uses; people, physics, animation and effects all follow it. The mouse still turns at full speed. Physics takes smaller steps, so it does not stutter.
 - **Rounds that fly** (`rounds.cpp`). The game's bullets hit the moment they are fired. In bullet time a shot makes its sound, flash and tracer at once, but hits only when the round arrives. Its path is looked at again every frame, so a target can step out of the way, and so can you: soldiers' rounds fly too. Within 3 m a shot still hits at once.
-- **Picture** (`screen.cpp`, `shaders/slow.hlsl`). Colder and drained of colour, the edges blurred, split and darkened, with a pulse as it starts. A thin bar at the bottom shows what is left.
+- **Picture** (`screen.cpp`, `shaders/slow.hlsl`). Colder and drained of colour, the edges blurred, split and darkened, with a pulse as it starts.
+- **Ripples** (`wake.h`, `shaders/ripple.hlsl`). A flying round leaves rings in the air that bend the picture behind them, widen and fade. A round out of sight shows none.
+- **Gauge** (`shaders/gauge.hlsl`, `smear.hlsl`). A watch and a five-block bar, drawn like the game's life bar and red when low. It is always up in bullet time. Otherwise it comes and goes with the game's health bar (`hud.cpp`), so it hides with any mod that hides the HUD through the game's own countdown.
 - **Sound** (`sound.cpp`). Every voice in the game drops in pitch, and a whoosh, made by the plugin, plays in and out.
 
 A full charge lasts 6 real seconds and refills in twice that.
@@ -21,8 +23,9 @@ Under `[Bullet Time]` in `bin\fcse.ini` and on FCSE's Mod Configuration Menu:
 | `Game speed (%)` | 30 |
 | `Duration (s)` | 6 |
 | `Bullet speed (m/s)`, in game time | 150 |
-| `Screen effects`, the bar included | on |
+| `Screen effects`, the ripples included but not the gauge | on |
 | `Sound effects` | on |
+| `Debug: infinite bullet time` | off |
 
 ## Building
 
@@ -34,6 +37,6 @@ ninja -C build
 From Windows, configure with an x86 MSVC toolchain (`cmake -B build -A Win32`). Copy `build/BulletTime.dll` to `<game>\bin\plugins\` and start the game with `FCSE.exe` (plugin API 10, FCSE 1.5.0 or later).
 
 - `tests/run.sh` runs the logic tests, then the whole plugin on the real `Dunia.dll` (Steam) under wine with the engine's functions faked.
-- `tools/compile_shaders.sh` rebuilds `slow_ps.h` after a change to the shader.
+- `tools/compile_shaders.sh` rebuilds the `*_ps.h` files after a change to a shader.
 
 The engine's addresses come from the farcry-sdk's reverse engineering.

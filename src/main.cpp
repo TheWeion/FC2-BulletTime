@@ -1,6 +1,7 @@
 // FC2 Bullet Time - slow motion on a key, with rounds that fly. See README.md.
 #include "clock.h"
 #include "engine.h"
+#include "hud.h"
 #include "meter.h"
 #include "rounds.h"
 #include "screen.h"
@@ -27,6 +28,7 @@ namespace {
     float g_duration = 6.0f;
     bool g_screen = true;
     bool g_sound = true;
+    bool g_endless = false;
 
     // Real seconds to ease in and out, and for the pulse to fade.
     constexpr float kEase = 0.25f;
@@ -37,6 +39,7 @@ namespace {
     Meter g_meter;
     float g_amount = 0.0f;
     float g_pulse = 0.0f;
+    float g_gauge = 0.0f;
     bool g_down = false;
 
     // CXGame, once a frame and as the world unloads.
@@ -76,14 +79,15 @@ namespace {
     void Apply(float amount, float shown) {
         Clock::SetSpeed(std::lerp(1.0f, g_slowest, amount));
         Sound::SetPitch(g_sound ? std::lerp(1.0f, (std::max)(std::sqrt(g_slowest), kLowest), shown) : 1.0f);
-        const bool meter = g_screen && shown > 0.0f;
-        Screen::Set(g_screen ? shown : 0.0f, g_pulse, meter ? g_meter.charge : -1.0f);
+        Screen::Set(g_screen ? shown : 0.0f, g_pulse);
+        Screen::SetGauge(g_meter.charge, g_gauge);
     }
 
     void Stop() {
         g_meter.active = false;
         g_amount = 0.0f;
         g_pulse = 0.0f;
+        g_gauge = 0.0f;
         Rounds::SetFlying(false);
         Apply(0.0f, 0.0f);
     }
@@ -95,11 +99,12 @@ namespace {
             return;
         }
         if (Clock::Paused()) {
+            g_gauge = 0.0f;
             Apply(g_amount, 0.0f);
             return;
         }
         const bool was = g_meter.active;
-        g_meter.Tick(seconds, pressed, g_duration);
+        g_meter.Tick(seconds, pressed, g_duration, g_endless);
         if (g_meter.active != was) {
             Rounds::SetFlying(g_meter.active);
             g_pulse = g_meter.active ? 1.0f : 0.0f;
@@ -110,6 +115,9 @@ namespace {
         const float step = seconds / kEase;
         g_amount = std::clamp(g_amount + (g_meter.active ? step : -step), 0.0f, 1.0f);
         g_pulse = (std::max)(g_pulse - seconds / kPulse, 0.0f);
+        // Always up in bullet time; otherwise it comes and goes with the game's HUD.
+        const bool gauge = g_meter.active || Hud::Shown();
+        g_gauge = std::clamp(g_gauge + (gauge ? step : -step), 0.0f, 1.0f);
         Apply(g_amount, g_amount);
     }
 
@@ -137,6 +145,7 @@ namespace {
     void OnRoundSpeed(const FCSE_SettingValue* value, void*) { Rounds::SetSpeed(static_cast<float>(value->asSlider)); }
     void OnScreen(const FCSE_SettingValue* value, void*) { g_screen = value->asCheckbox; }
     void OnSound(const FCSE_SettingValue* value, void*) { g_sound = value->asCheckbox; }
+    void OnEndless(const FCSE_SettingValue* value, void*) { g_endless = value->asCheckbox; }
 }
 
 extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
@@ -165,6 +174,7 @@ extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
         {"Bullet speed (m/s)", FCSE_SLIDER(150), &OnRoundSpeed, nullptr, nullptr, 0, 50, 400, nullptr, 0, 0},
         {"Screen effects", FCSE_CHECKBOX(true), &OnScreen, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},
         {"Sound effects", FCSE_CHECKBOX(true), &OnSound, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},
+        {"Debug: infinite bullet time", FCSE_CHECKBOX(false), &OnEndless, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},
     };
     api->RegisterSettings("Bullet Time", settings, std::size(settings));
 

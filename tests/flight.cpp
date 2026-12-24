@@ -1,6 +1,7 @@
 // The logic that needs no game: what a round meets, and the meter. tests/run.sh
 #include "flight.h"
 #include "meter.h"
+#include "wake.h"
 
 #undef NDEBUG
 #include <cassert>
@@ -42,6 +43,37 @@ int main() {
     float point[3];
     Path{{0.0f, 0.0f, 1.0f}, {0.0f, 50.0f, 0.0f}}.Beside({0.8f, 0.12f, 0.1f}, point);
     assert(Near(point[0], 0.12f) && Near(point[1], 0.8f) && Near(point[2], 0.9f));
+
+    // A wake's rings stay put as it moves on, widen, and are gone once it is done.
+    BulletTime::Wake wake = {{{0.0f, 0.0f, 0.0f}, {0.0f, 30.0f, 0.0f}}, 150.0f};
+    const float eye[3] = {5.0f, 10.0f, 0.0f};
+    std::vector<BulletTime::Ring> rings;
+    wake.flown = 12.1f;
+    AddRings(wake, eye, rings);
+    assert(rings.size() == 16 && Near(rings[1].centre[1], 0.8f) && rings[1].radius > rings[9].radius);
+    for (const BulletTime::Ring& ring : rings) {
+        const auto& [a, b] = ring.axes;
+        assert(Near(std::hypot(a[0], a[1], a[2]), 1.0f) && Near(std::hypot(b[0], b[1], b[2]), 1.0f));
+        assert(Near(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], 0.0f));
+    }
+    wake.flown = 62.9f;
+    assert(!wake.Done());
+    wake.flown = 63.1f;
+    rings.clear();
+    AddRings(wake, eye, rings);
+    assert(wake.Done() && rings.empty());
+
+    // Looking along +Y: right of the middle and above it.
+    const BulletTime::View view = {{}, {0, 1, 0}, {1, 0, 0}, {0, 0, 1}, 1.0f, 2.0f};
+    float uv[2], depth;
+    assert(view.Project({1.0f, 10.0f, 1.0f}, uv, depth) && Near(uv[0], 0.55f) && Near(uv[1], 0.4f));
+    assert(!view.Project({0.0f, -1.0f, 0.0f}, uv, depth));
+
+    // Endless, it stays full and on.
+    BulletTime::Meter endless;
+    endless.Tick(0.0f, true, 6.0f, true);
+    endless.Tick(100.0f, false, 6.0f, true);
+    assert(endless.active && endless.charge == 1.0f);
 
     // A 6 s charge runs out after 6 s, refuses at empty, and refills in 12.
     Meter meter;

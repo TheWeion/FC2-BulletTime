@@ -14,8 +14,13 @@ struct Meter {
     float charge = 1.0f;
     bool active = false;
 
-    // `seconds` of real time, whether the key went down, and the seconds a full charge lasts.
-    void Tick(float seconds, bool pressed, float duration) {
+    // `seconds` of real time, whether the key went down, the seconds a full charge lasts, and whether it
+    // never runs down.
+    void Tick(float seconds, bool pressed, float duration, bool endless = false) {
+        if (endless) {
+            charge = 1.0f;
+            seconds = 0.0f;
+        }
         if (pressed) {
             active = !active && charge >= kLeast;
         }

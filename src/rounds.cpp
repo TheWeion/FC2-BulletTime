@@ -2,6 +2,8 @@
 
 #include "engine.h"
 #include "flight.h"
+#include "screen.h"
+#include "wake.h"
 
 #include <algorithm>
 #include <vector>
@@ -109,6 +111,7 @@ namespace {
         float traced;
     };
     std::vector<Round> g_rounds;
+    std::vector<BulletTime::Wake> g_wakes;
 
     bool g_flying = false;
     float g_speed = 150.0f;
@@ -119,6 +122,9 @@ namespace {
     // While it is, what the round's handle gives for its ray.
     uint32_t g_handle = 0;
     RayHits g_hits = {};
+    // Metres around the eye in which a hit is the player's own body.
+    constexpr float kOwnBody = 1.0f;
+
     // Whether the shot part left a tracer, and the manager it is left with, once that has run a frame.
     bool g_traced = false;
     uint8_t* g_manager = nullptr;
@@ -132,16 +138,28 @@ namespace {
         g_part = Part::Whole;
     }
 
+    void AddWake(const float* start, const float* end) {
+        BulletTime::Wake wake = {{}, g_speed};
+        for (int i = 0; i < 3; i++) {
+            wake.path.start[i] = start[i];
+            wake.path.delta[i] = end[i] - start[i];
+        }
+        if (wake.path.Length() > 0.0f) {
+            g_wakes.push_back(wake);
+        }
+    }
+
     // Leaves a tracer from `start` to `to` metres along the round's path, for a gun that has one.
     // shortcut: a tracer whose round is stopped early by someone stepping in flies on to its old end;
     // end it in the manager's list if that is ever noticed.
     void Trace(Round& round, const float (&start)[3], float to) {
         round.traced = to;
+        float end[3];
+        round.entry.path.At(to, end);
+        AddWake(start, end);
         if (g_manager == nullptr || Field<void*>(round.strategy, kTexture) == nullptr) {
             return;
         }
-        float end[3];
-        round.entry.path.At(to, end);
         const uint8_t* properties = Field<uint8_t*>(round.strategy, kProperties);
         g_addTrace(g_manager, nullptr, start, end, g_speed, kStreakLength, 0.0f,
                    (std::max)(Field<float>(properties, kTracerWidth), kStreakWidth), round.strategy + kTexture,
@@ -205,6 +223,7 @@ namespace {
                                    const void* distortionTexture) {
         if (g_part == Part::Shot) {
             g_traced = true;
+            AddWake(start, end);
             speed = g_speed;
             length = (std::min)(length, kStreakLength);
             width = (std::max)(width, kStreakWidth);
@@ -213,12 +232,11 @@ namespace {
                            distortionTexture);
     }
 
-    // What is on the round's path now, past where it already is.
-    Ahead Look(const Round& round) {
+    // What is on a path now, from `from` metres along it.
+    Ahead Look(const Path& path, float from) {
         RayHits hits = {};
-        g_cast(*g_physics.get(), nullptr, round.entry.path.start, round.entry.path.delta, &hits, &g_filter, nullptr,
-               kInWorld);
-        const Ahead ahead = BulletTime::HitsAhead(round.entry.path, hits.data, hits.size, round.flown - kSlack);
+        g_cast(*g_physics.get(), nullptr, path.start, path.delta, &hits, &g_filter, nullptr, kInWorld);
+        const Ahead ahead = BulletTime::HitsAhead(path, hits.data, hits.size, from);
         if (hits.data != nullptr && (hits.capacity & kBorrowed) == 0) {
             g_free(hits.data);
         }
@@ -227,7 +245,7 @@ namespace {
 
     // Flies one round for `seconds`; false when it is done.
     bool Fly(Round& round, float seconds) {
-        const Ahead ahead = Look(round);
+        const Ahead ahead = Look(round.entry.path, round.flown - kSlack);
         const float to = round.flown + g_speed * seconds;
         if (ahead.count > 0 && ahead.first <= to) {
             // The engine's walk through the hits does the rest: what the round pierces, whom it hurts.
@@ -245,6 +263,31 @@ namespace {
             Trace(round, start, ahead.first);
         }
         return true;
+    }
+
+    // Whether the eye sees the round a wake follows, or where it ended.
+    bool InSight(const BulletTime::Wake& wake, const float (&eye)[3]) {
+        float at[3];
+        wake.path.At((std::min)(wake.flown, wake.path.Length()), at);
+        Path sight = {{eye[0], eye[1], eye[2]}, {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]}};
+        const float far = sight.Length();
+        // Up to just short of the round, which may have ended on a wall.
+        return far <= 2.0f * kOwnBody || Look(sight, kOwnBody).first > far - 0.5f;
+    }
+
+    // Moves the wakes on and hands them to the screen.
+    // shortcut: a whole wake is hidden or shown by whether its round is in sight, as the finished picture has
+    // no depth left to test; a wake half behind a wall needs the engine's linear depth.
+    void MoveWakes(float seconds) {
+        float eye[3];
+        const bool seen = BulletTime::Screen::Eye(eye);
+        for (BulletTime::Wake& wake : g_wakes) {
+            wake.flown += wake.speed * seconds;
+            const float step = seen && InSight(wake, eye) ? 0.34f : -0.34f;
+            wake.shown = std::clamp(wake.shown + step, 0.0f, 1.0f);
+        }
+        std::erase_if(g_wakes, [](const BulletTime::Wake& wake) { return wake.Done(); });
+        BulletTime::Screen::SetWakes(g_wakes);
     }
 
     // Before the manager walks its traces, which adding one would move under it.
@@ -265,6 +308,9 @@ namespace {
                 }
             }
             std::erase_if(g_rounds, [](const Round& round) { return round.strategy == nullptr; });
+        }
+        if (seconds > 0.0f && !g_wakes.empty()) {
+            MoveWakes(seconds);
         }
         g_originalUpdateTraces(base, unused, seconds, unread);
     }
@@ -300,5 +346,7 @@ void BulletTime::Rounds::SetSpeed(float metres) { g_speed = metres; }
 
 void BulletTime::Rounds::Clear() {
     g_rounds.clear();
+    g_wakes.clear();
+    Screen::SetWakes(g_wakes);
     g_manager = nullptr;
 }

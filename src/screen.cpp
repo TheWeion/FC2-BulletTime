@@ -1,15 +1,25 @@
 #include "screen.h"
 
 #include "engine.h"
+#include "shaders/gauge_ps.h"
+#include "shaders/ripple_ps.h"
 #include "shaders/slow_ps.h"
+#include "shaders/smear_ps.h"
 
 #include <d3d9.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <mutex>
+#include <numbers>
+#include <vector>
 
 namespace {
     using BulletTime::Field;
+    using BulletTime::Ring;
+    using BulletTime::View;
+    using BulletTime::Wake;
 
     // The engine's own Direct3D device class: EndScene, found by its body past the bytes other plugins'
     // hooks overwrite, and Reset, both taking only `this`. It holds the game's device.
@@ -24,14 +34,27 @@ namespace {
 
     std::atomic<float> g_amount{0.0f};
     std::atomic<float> g_pulse{0.0f};
-    std::atomic<float> g_charge{-1.0f};
+    std::atomic<float> g_charge{1.0f};
+    std::atomic<float> g_opacity{0.0f};
+
+    // Between the game's thread and the render thread.
+    std::mutex g_lock;
+    std::vector<Wake> g_wakes;
+    View g_view = {};
+    bool g_viewed = false;
 
     // The render thread's, made on first use and let go as the device resets.
     IDirect3DStateBlock9* g_state = nullptr;
-    IDirect3DPixelShader9* g_shader = nullptr;
+    IDirect3DPixelShader9* g_slow = nullptr;
+    IDirect3DPixelShader9* g_ripple = nullptr;
+    IDirect3DPixelShader9* g_smear = nullptr;
+    IDirect3DPixelShader9* g_gauge = nullptr;
     IDirect3DTexture9* g_copy = nullptr;
     // Set when the device refuses one of them, so it is not asked every frame.
     bool g_refused = false;
+    // The render thread's too: the rings of this frame, and the size of the largest pass a view was read from.
+    std::vector<Ring> g_rings;
+    UINT g_viewWidth = 0;
 
     template <class T>
     void Release(T*& object) {
@@ -43,7 +66,10 @@ namespace {
 
     void ReleaseAll() {
         Release(g_state);
-        Release(g_shader);
+        Release(g_slow);
+        Release(g_ripple);
+        Release(g_smear);
+        Release(g_gauge);
         Release(g_copy);
         g_refused = false;
     }
@@ -56,7 +82,10 @@ namespace {
             return true;
         }
         if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &g_state)) ||
-            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kSlowPixelShader), &g_shader)) ||
+            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kSlowPixelShader), &g_slow)) ||
+            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kRipplePixelShader), &g_ripple)) ||
+            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kSmearPixelShader), &g_smear)) ||
+            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kGaugePixelShader), &g_gauge)) ||
             FAILED(device->CreateTexture(frame.Width, frame.Height, 1, D3DUSAGE_RENDERTARGET, frame.Format,
                                          D3DPOOL_DEFAULT, &g_copy, nullptr))) {
             ReleaseAll();
@@ -67,29 +96,33 @@ namespace {
         return true;
     }
 
-    void DrawEffect(IDirect3DDevice9* device, IDirect3DSurface9* frame, const D3DSURFACE_DESC& desc, float amount) {
+    bool Copy(IDirect3DDevice9* device, IDirect3DSurface9* frame) {
         IDirect3DSurface9* copy = nullptr;
-        if (!Make(device, desc) || FAILED(g_copy->GetSurfaceLevel(0, &copy))) {
-            return;
+        if (FAILED(g_copy->GetSurfaceLevel(0, &copy))) {
+            return false;
         }
         const bool copied = SUCCEEDED(device->StretchRect(frame, nullptr, copy, nullptr, D3DTEXF_NONE));
         Release(copy);
-        if (!copied || FAILED(g_state->Capture())) {
-            return;
-        }
+        return copied;
+    }
 
+    void SetStates(IDirect3DDevice9* device) {
         const struct {
             D3DRENDERSTATETYPE state;
             DWORD value;
         } states[] = {
             {D3DRS_ZENABLE, D3DZB_FALSE},
             {D3DRS_ZWRITEENABLE, FALSE},
+            {D3DRS_FILLMODE, D3DFILL_SOLID},
             {D3DRS_CULLMODE, D3DCULL_NONE},
             {D3DRS_FOGENABLE, FALSE},
             {D3DRS_STENCILENABLE, FALSE},
             {D3DRS_SCISSORTESTENABLE, FALSE},
             {D3DRS_ALPHATESTENABLE, FALSE},
-            {D3DRS_ALPHABLENDENABLE, FALSE},
+            {D3DRS_SEPARATEALPHABLENDENABLE, FALSE},
+            {D3DRS_BLENDOP, D3DBLENDOP_ADD},
+            {D3DRS_SRCBLEND, D3DBLEND_SRCALPHA},
+            {D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA},
             {D3DRS_SRGBWRITEENABLE, FALSE},
             {D3DRS_CLIPPLANEENABLE, 0},
             {D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE},
@@ -108,47 +141,189 @@ namespace {
         for (const auto& [state, value] : samplers) {
             device->SetSamplerState(0, state, value);
         }
-
-        const float width = static_cast<float>(desc.Width);
-        const float height = static_cast<float>(desc.Height);
-        const float look[4] = {amount, g_pulse, 0.0f, 0.0f};
-        const struct {
-            float x, y, z, rhw, u, v;
-        } quad[] = {
-            {-0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f},
-            {width - 0.5f, -0.5f, 0.0f, 1.0f, 1.0f, 0.0f},
-            {-0.5f, height - 0.5f, 0.0f, 1.0f, 0.0f, 1.0f},
-            {width - 0.5f, height - 0.5f, 0.0f, 1.0f, 1.0f, 1.0f},
-        };
         device->SetVertexShader(nullptr);
-        device->SetPixelShader(g_shader);
-        device->SetPixelShaderConstantF(0, look, 1);
         device->SetTexture(0, g_copy);
+    }
+
+    // Draws `shader` over a rectangle in pixels, whose corners are `from` and `to` to the shader.
+    void DrawQuad(IDirect3DDevice9* device, IDirect3DPixelShader9* shader, const float (&constant)[4],
+                  const D3DVECTOR (&corners)[2], const D3DVECTOR (&inside)[2]) {
+        struct {
+            float x, y, z, rhw, u, v;
+        } quad[4];
+        for (int i = 0; i < 4; i++) {
+            const int across = i & 1;
+            const int down = i >> 1;
+            quad[i] = {corners[across].x - 0.5f, corners[down].y - 0.5f, 0.0f, 1.0f, inside[across].x, inside[down].y};
+        }
+        device->SetPixelShader(shader);
+        device->SetPixelShaderConstantF(0, constant, 1);
         device->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1);
         device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0]));
+    }
+
+    // Finds this frame's rings; false when there are none to draw.
+    bool FindRings(View& view) {
+        const std::lock_guard lock(g_lock);
+        g_rings.clear();
+        if (g_viewed) {
+            view = g_view;
+            for (const Wake& wake : g_wakes) {
+                AddRings(wake, view.position, g_rings);
+            }
+        }
+        return !g_rings.empty();
+    }
+
+    // Each ring is a square turned halfway from facing along its round's path to facing the eye, so it reads
+    // as a ring from the side too. All of them go in one draw.
+    void DrawRipples(IDirect3DDevice9* device, const D3DSURFACE_DESC& desc, const View& view, float amount) {
+        struct Vertex {
+            float x, y, z, rhw;
+            D3DCOLOR colour;
+            float at[4];
+            float axes[4];
+        };
+        static std::vector<Vertex> vertices;
+        vertices.clear();
+        const float width = static_cast<float>(desc.Width);
+        const float height = static_cast<float>(desc.Height);
+        for (const Ring& ring : g_rings) {
+            float middle[2];
+            float depth;
+            // One at the eye would fill the screen, so it comes in over the first metres.
+            if (!view.Project(ring.centre, middle, depth) || depth < 0.8f) {
+                continue;
+            }
+            const float strength = ring.strength * amount * (std::min)((depth - 0.8f) / 1.5f, 1.0f);
+            float axes[2][2] = {};
+            bool inFront = true;
+            for (int side = 0; side < 2; side++) {
+                float rim[3];
+                for (int i = 0; i < 3; i++) {
+                    rim[i] = ring.centre[i] + ring.axes[side][i] * ring.radius;
+                }
+                float unread;
+                inFront = inFront && view.Project(rim, axes[side], unread);
+                axes[side][0] -= middle[0];
+                axes[side][1] -= middle[1];
+            }
+            // Under two pixels there is nothing to see.
+            const float reach = (std::max)(std::hypot(axes[0][0] * width, axes[0][1] * height),
+                                           std::hypot(axes[1][0] * width, axes[1][1] * height));
+            if (!inFront || reach < 2.0f) {
+                continue;
+            }
+            const D3DCOLOR colour = D3DCOLOR_ARGB(static_cast<int>(strength * 255.0f), 255, 255, 255);
+            constexpr float kCorners[6][2] = {{-1, -1}, {1, -1}, {-1, 1}, {-1, 1}, {1, -1}, {1, 1}};
+            for (const auto& [a, b] : kCorners) {
+                const float u = middle[0] + a * axes[0][0] + b * axes[1][0];
+                const float v = middle[1] + a * axes[0][1] + b * axes[1][1];
+                // The picture is sampled at texel centres, half a pixel off the vertex.
+                vertices.push_back({u * width - 0.5f, v * height - 0.5f, 0.0f, 1.0f, colour, {a, b, u, v},
+                                    {axes[0][0], axes[0][1], axes[1][0], axes[1][1]}});
+            }
+        }
+        if (vertices.empty()) {
+            return;
+        }
+        device->SetPixelShader(g_ripple);
+        device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX2 | D3DFVF_TEXCOORDSIZE4(0) |
+                       D3DFVF_TEXCOORDSIZE4(1));
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(vertices.size() / 3), vertices.data(),
+                                sizeof(Vertex));
+    }
+
+    void DrawSlow(IDirect3DDevice9* device, const D3DSURFACE_DESC& desc, float amount) {
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+        DrawQuad(device, g_slow, {amount, g_pulse, 0.0f, 0.0f},
+                 {{0.0f, 0.0f, 0.0f}, {static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f}},
+                 {{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 0.0f}});
+    }
+
+    // At the bottom middle, level with the game's ammo and health and to their scale: 720 to the height.
+    void DrawGauge(IDirect3DDevice9* device, const D3DSURFACE_DESC& desc, float charge, float opacity) {
+        // What the shader draws, about the bar's top left corner, and the bar's length.
+        constexpr D3DVECTOR kInside[2] = {{-38.0f, -14.0f, 0.0f}, {254.0f, 23.0f, 0.0f}};
+        constexpr float kLength = 241.0f;
+        constexpr float kTop = 682.0f;
+        const float unit = static_cast<float>(desc.Height) / 720.0f;
+        const float left = static_cast<float>(desc.Width) * 0.5f - kLength * 0.5f * unit;
+        const D3DVECTOR corners[2] = {{left + kInside[0].x * unit, (kTop + kInside[0].y) * unit, 0.0f},
+                                      {left + kInside[1].x * unit, (kTop + kInside[1].y) * unit, 0.0f}};
+        const float turn = charge * 2.0f * std::numbers::pi_v<float>;
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        for (IDirect3DPixelShader9* shader : {g_smear, g_gauge}) {
+            DrawQuad(device, shader, {charge, opacity, std::sin(turn), -std::cos(turn)}, corners, kInside);
+        }
+    }
+
+    void DrawAll(IDirect3DDevice9* device, IDirect3DSurface9* frame, float amount, float opacity) {
+        D3DSURFACE_DESC desc = {};
+        frame->GetDesc(&desc);
+        if (!Make(device, desc) || FAILED(g_state->Capture())) {
+            return;
+        }
+        SetStates(device);
+        View view;
+        if (amount > 0.0f && FindRings(view) && Copy(device, frame)) {
+            DrawRipples(device, desc, view, amount);
+        }
+        if (amount > 0.0f && Copy(device, frame)) {
+            DrawSlow(device, desc, amount);
+        }
+        if (opacity > 0.0f) {
+            DrawGauge(device, desc, g_charge, opacity);
+        }
         g_state->Apply();
     }
 
-    // A thin bar at the bottom middle. Clear fills a rectangle without touching any state.
-    void DrawMeter(IDirect3DDevice9* device, const D3DSURFACE_DESC& desc, float charge) {
-        const LONG height = static_cast<LONG>(desc.Height);
-        const LONG width = height / 4;
-        const LONG thick = (std::max)(height / 270, 2L);
-        const LONG left = (static_cast<LONG>(desc.Width) - width) / 2;
-        const LONG top = height - height / 16;
-        const LONG full = left + static_cast<LONG>(static_cast<float>(width) * charge);
-        const D3DRECT back = {left - 1, top - 1, left + width + 1, top + thick + 1};
-        const D3DRECT bar = {left, top, full, top + thick};
-        device->Clear(1, &back, D3DCLEAR_TARGET, D3DCOLOR_XRGB(20, 24, 28), 1.0f, 0);
-        if (full > left) {
-            device->Clear(1, &bar, D3DCLEAR_TARGET, D3DCOLOR_XRGB(150, 205, 235), 1.0f, 0);
+    // Reads the camera off the registers the sky's pass leaves bound. The largest such pass of a frame is the
+    // screen's own, whatever size another plugin renders it at.
+    void ReadView(IDirect3DDevice9* device, IDirect3DSurface9* target, IDirect3DSurface9* backBuffer) {
+        constexpr float kSkyNearest = 0.9f;
+        constexpr UINT kProjection = 8, kPosition = 45, kDirection = 46, kRight = 53, kUp = 54;
+        D3DSURFACE_DESC pass = {}, screen = {};
+        target->GetDesc(&pass);
+        backBuffer->GetDesc(&screen);
+        const float shape = static_cast<float>(pass.Width) * static_cast<float>(screen.Height) /
+                            (static_cast<float>(pass.Height) * static_cast<float>(screen.Width));
+        D3DVIEWPORT9 viewport = {};
+        float registers[kUp + 1 - kProjection][4];
+        if (pass.Width <= g_viewWidth || std::fabs(shape - 1.0f) > 0.01f || FAILED(device->GetViewport(&viewport)) ||
+            viewport.MinZ < kSkyNearest ||
+            FAILED(device->GetVertexShaderConstantF(kProjection, registers[0], kUp + 1 - kProjection))) {
+            return;
         }
+        View view = {};
+        const struct {
+            UINT from;
+            float* to;
+        } vectors[] = {{kDirection, view.direction}, {kRight, view.right}, {kUp, view.up}};
+        for (const auto& [from, to] : vectors) {
+            const float* v = registers[from - kProjection];
+            if (std::fabs(std::hypot(v[0], v[1], v[2]) - 1.0f) > 0.01f) {
+                return;
+            }
+            std::copy_n(v, 3, to);
+        }
+        std::copy_n(registers[kPosition - kProjection], 3, view.position);
+        view.scaleX = registers[0][0];
+        view.scaleY = registers[1][1];
+        if (view.scaleX <= 0.0f || view.scaleY <= 0.0f) {
+            return;
+        }
+        g_viewWidth = pass.Width;
+        const std::lock_guard lock(g_lock);
+        g_view = view;
+        g_viewed = true;
     }
 
     void Draw(IDirect3DDevice9* device) {
         const float amount = g_amount;
-        const float charge = g_charge;
-        if ((amount <= 0.0f && charge < 0.0f) || device->TestCooperativeLevel() != D3D_OK) {
+        const float opacity = g_opacity;
+        if ((amount <= 0.0f && opacity <= 0.0f) || device->TestCooperativeLevel() != D3D_OK) {
             return;
         }
         // The pass that finishes the picture is the one into the back buffer with no depth bound; the
@@ -159,14 +334,12 @@ namespace {
         device->GetRenderTarget(0, &target);
         device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer);
         device->GetDepthStencilSurface(&depth);
-        if (target != nullptr && target == backBuffer && depth == nullptr) {
-            D3DSURFACE_DESC desc = {};
-            target->GetDesc(&desc);
-            if (amount > 0.0f) {
-                DrawEffect(device, target, desc, amount);
-            }
-            if (charge >= 0.0f) {
-                DrawMeter(device, desc, charge);
+        if (target != nullptr && backBuffer != nullptr) {
+            if (target == backBuffer && depth == nullptr) {
+                DrawAll(device, target, amount, opacity);
+                g_viewWidth = 0;
+            } else if (target != backBuffer && depth != nullptr && amount > 0.0f) {
+                ReadView(device, target, backBuffer);
             }
         }
         Release(target);
@@ -196,8 +369,23 @@ bool BulletTime::Screen::Install() {
     return true;
 }
 
-void BulletTime::Screen::Set(float amount, float pulse, float charge) {
+void BulletTime::Screen::Set(float amount, float pulse) {
     g_amount = amount;
     g_pulse = pulse;
+}
+
+void BulletTime::Screen::SetGauge(float charge, float opacity) {
     g_charge = charge;
+    g_opacity = opacity;
+}
+
+void BulletTime::Screen::SetWakes(const std::vector<Wake>& wakes) {
+    const std::lock_guard lock(g_lock);
+    g_wakes = wakes;
+}
+
+bool BulletTime::Screen::Eye(float (&eye)[3]) {
+    const std::lock_guard lock(g_lock);
+    std::copy_n(g_view.position, 3, eye);
+    return g_viewed;
 }
