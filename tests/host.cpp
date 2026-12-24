@@ -76,6 +76,12 @@ namespace {
 
     bool RegisterFn(const char*, const FCSE_Setting* settings, size_t count) {
         for (size_t i = 0; i < count; i++) {
+            // The defaults are given by place in the list, so what they say is checked here.
+            for (const auto& [name, said] : {std::pair{"Game speed (%)", "30"}, std::pair{"Player speed (%)", "60"},
+                                             std::pair{"Duration (s)", "15"}, std::pair{"Bullet speed (m/s)", "150"}}) {
+                assert(std::strcmp(settings[i].name, name) != 0 ||
+                       std::strcmp(settings[i].choices[settings[i].defaultValue.asChoice], said) == 0);
+            }
             settings[i].onChanged(&settings[i].defaultValue, settings[i].userdata);
         }
         g_settings = static_cast<int>(count);
@@ -161,6 +167,10 @@ namespace {
         g_entryRead = Field<float>(g_animation, 0x10);
         return 7;
     }
+    uint32_t __fastcall FakePair(void*, void*, uint32_t, void*, uint32_t, uint32_t) {
+        g_entryRead = Field<float>(g_animation, 0x10);
+        return 9;
+    }
     int IndexOf(const uint8_t* component) { return component == g_components[1] ? 1 : 0; }
     void __fastcall ReadAtOnce(uint8_t* component, void*, float, uint32_t) {
         At<uint32_t(__fastcall*)(void*, void*, uint32_t, uint32_t)>(0x5178E0)(g_components[1 - IndexOf(component)],
@@ -236,6 +246,7 @@ int main(int argc, char** argv) {
                {0x4E7480, reinterpret_cast<void*>(&FakeUpdateEntities)},
                {0x143DE0, reinterpret_cast<void*>(&FakeSpeed)},
                {0x5178E0, reinterpret_cast<void*>(&FakeEntry)},
+               {0x521EB0, reinterpret_cast<void*>(&FakePair)},
                {0x5177B0, reinterpret_cast<void*>(&FakeRun)},
                {0x517800, reinterpret_cast<void*>(&FakeStart)}};
     *At<void**>(0x1605630) = g_animation;
@@ -407,6 +418,13 @@ int main(int argc, char** argv) {
     assert(same(g_read[0][0], 0.11f) && same(g_read[1][0], 0.22f));
     assert(At<uint32_t(__fastcall*)(void*, void*, uint32_t, uint32_t)>(0x5178E0)(g_components[1], nullptr, 0, 0) == 7);
     assert(same(g_entryRead, 0.22f) && same(clock, 0.11f));
+    // Paired with one that has no lead, as a gun drawn after bullet time is: both go by the one ahead, at the
+    // start and after, whichever of them is asked.
+    assert(At<uint32_t(__fastcall*)(void*, void*, uint32_t, void*, uint32_t, uint32_t)>(0x521EB0)(
+               g_components[0], nullptr, 0, g_components[1], 0, 0) == 9);
+    assert(same(g_entryRead, 0.22f) && same(clock, 0.11f));
+    frame();
+    assert(same(g_read[0][0], 0.23f) && same(g_read[1][0], 0.23f) && same(clock, 0.12f));
     Player::SetRate(2.0f);
     std::puts("animation: ok");
     alignas(4) uint8_t listener[0x30] = {};

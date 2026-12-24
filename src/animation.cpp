@@ -112,13 +112,32 @@ namespace {
         }
     };
     using Word = uint32_t;
+
+    // Starts a clip on two components at once, a gun and the arms that draw it, both timed by the first's
+    // clock. From here on they share the one further ahead, so that neither goes back: a gun out for less of
+    // the bullet time than the arms would otherwise be seconds behind in it, and held where it does not belong.
+    using PairFn = uint32_t(__fastcall*)(void* component, void* unused, Word clip, void* partner, Word a, Word b);
+    PairFn g_originalPair = nullptr;
+    uint32_t __fastcall PairDetour(void* component, void* unused, Word clip, void* partner, Word a, Word b) {
+        const auto one = g_leads.find(component);
+        const auto other = g_leads.find(partner);
+        if (one != g_leads.end() || other != g_leads.end()) {
+            const Lead first = one != g_leads.end() ? one->second : Lead{};
+            const Lead second = other != g_leads.end() ? other->second : Lead{};
+            const Lead ahead = first.seconds >= second.seconds ? first : second;
+            g_leads[component] = ahead;
+            g_leads[partner] = ahead;
+        }
+        const OwnClock clock(component);
+        return g_originalPair(component, unused, clip, partner, a, b);
+    }
 }
 
 bool BulletTime::Animation::Install() {
     // The steps last: until they are in, no component has a clock of its own.
     if (!g_context || !g_run || !g_start || !Entry<0x005178E0, Word, Word>::Install() ||
         !Entry<0x0051F3A0, Word, Word, Word>::Install() || !Entry<0x0051F920, Word, Word, Word, Word>::Install() ||
-        !Entry<0x00521EB0, Word, Word, Word, Word>::Install() || !Entry<0x00520000, Word, Word, Word>::Install() ||
+        !Hook(FCSE::Relocation<PairFn>{FCSE::Uplay(0x00521EB0)}, &PairDetour, &g_originalPair) || !Entry<0x00520000, Word, Word, Word>::Install() ||
         !Entry<0x00520090, Word, Word, Word>::Install() ||
         !Hook(g_start, &StepDetour<kStepComponent, g_originalStart>, &g_originalStart) ||
         !Hook(g_run, &StepDetour<kTaskComponent, g_originalRun>, &g_originalRun)) {
