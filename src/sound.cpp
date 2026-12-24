@@ -95,7 +95,7 @@ namespace {
                        std::sin(2.0f * std::numbers::pi_v<float> * turns);
             }
             // Pushed into overtones, which small speakers play where they cannot play the tone.
-            samples[i] = static_cast<int16_t>(0.6f * std::tanh(2.2f * sum) * 32767.0f);
+            samples[i] = static_cast<int16_t>(0.3f * std::tanh(2.2f * sum) * 32767.0f);
         }
         return samples;
     }
