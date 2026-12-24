@@ -35,13 +35,24 @@ namespace {
     constexpr ptrdiff_t kPawnData = 0x10;
     constexpr ptrdiff_t kWantedVelocity = 0x140 + 0xB0;
 
+    // Where the pawn's animation is told how fast it goes, in first person and out of it, which picks walking
+    // or sprinting. The beautifier's pawn, and the velocity it reads, a copy of the wanted one.
+    using AnimatePawnFn = void(__fastcall*)(uint8_t* beautifier, void* unused, float seconds);
+    FCSE::Relocation<AnimatePawnFn> g_animateFirst{FCSE::Uplay(0x0009F2B0)};
+    FCSE::Relocation<AnimatePawnFn> g_animateThird{FCSE::Uplay(0x000AC190)};
+    AnimatePawnFn g_originalAnimateFirst = nullptr;
+    AnimatePawnFn g_originalAnimateThird = nullptr;
+    constexpr ptrdiff_t kBeautifierPawn = 0x10;
+    constexpr ptrdiff_t kVelocity = 0x2D0 + 0xB0;
+
     float g_rate = 1.0f;
     float g_seconds = 0.0f;
     float g_extra = 0.0f;
     bool g_updating = false;
     const uint8_t* g_player = nullptr;
-    // The rate the wanted velocity is at.
+    // The rate the wanted velocity is at, and whose it is.
     float g_velocityRate = 1.0f;
+    const uint8_t* g_velocityPawn = nullptr;
 
     void __fastcall UpdateEntitiesDetour(void* system, void* unused, float seconds, uint32_t step) {
         g_seconds = seconds;
@@ -75,8 +86,28 @@ namespace {
         }
         g_originalUpdateSpeed(listener, unused);
         g_velocityRate = g_rate;
+        g_velocityPawn = pawn;
         for (float& axis : velocity) {
             axis *= g_velocityRate;
+        }
+    }
+
+    // A walk hurried past the world's time would be animated as a sprint, so the animation sees it unhurried.
+    template <AnimatePawnFn& Original>
+    void __fastcall AnimatePawnDetour(uint8_t* beautifier, void* unused, float seconds) {
+        const uint8_t* pawn = Field<const uint8_t*>(beautifier, kBeautifierPawn);
+        if (g_velocityRate == 1.0f || pawn == nullptr || pawn != g_velocityPawn) {
+            Original(beautifier, unused, seconds);
+            return;
+        }
+        float(&velocity)[3] = Field<float[3]>(Field<const uint8_t*>(pawn, kPawnData), kVelocity);
+        const float hurried[3] = {velocity[0], velocity[1], velocity[2]};
+        for (float& axis : velocity) {
+            axis /= g_velocityRate;
+        }
+        Original(beautifier, unused, seconds);
+        for (int axis = 0; axis < 3; ++axis) {
+            velocity[axis] = hurried[axis];
         }
     }
 }
@@ -89,6 +120,10 @@ bool BulletTime::Player::Install() {
     }
     if (!Hook(g_updateSpeed, &UpdateSpeedDetour, &g_originalUpdateSpeed)) {
         FCSE::Logf("player: the player's speed cannot be hooked, so they walk as slowly as everyone");
+    }
+    if (!Hook(g_animateFirst, &AnimatePawnDetour<g_originalAnimateFirst>, &g_originalAnimateFirst) ||
+        !Hook(g_animateThird, &AnimatePawnDetour<g_originalAnimateThird>, &g_originalAnimateThird)) {
+        FCSE::Logf("player: the walking animation cannot be hooked, so walking can look like sprinting");
     }
     return true;
 }

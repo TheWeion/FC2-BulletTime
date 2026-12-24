@@ -146,7 +146,7 @@ namespace {
     void __fastcall FakeDestroy(uint8_t*, void*) {}
     void __cdecl FakeVoice(void*, int32_t* out, int32_t) { out[0] = 0x10000; }
     // The player's gun, its muzzle half a metre right of the shot, and the player.
-    alignas(16) uint8_t g_equipment[0x40], g_pawn[0x40], g_pawnData[0x200], g_playerEntity[0x40], g_gunEntity[0x40];
+    alignas(16) uint8_t g_equipment[0x40], g_pawn[0x40], g_pawnData[0x400], g_playerEntity[0x40], g_gunEntity[0x40];
     alignas(16) uint8_t g_gunProxy[0x10], g_playerProxy[0x10], g_terminal[0x10], g_implementation[0x10];
     bool g_playersGun = false;
     uint8_t* __cdecl FakeTerminal() { return g_terminal; }
@@ -219,6 +219,11 @@ namespace {
         }
     }
     // Eases a metre a second toward 4.
+    // The speed the animation is told.
+    float g_animated = 0.0f;
+    void __fastcall FakeAnimate(uint8_t* beautifier, void*, float) {
+        g_animated = Field<float>(Field<uint8_t*>(Field<uint8_t*>(beautifier, 0x10), 0x10), 0x380);
+    }
     void __fastcall FakeSpeed(uint8_t*, void*) {
         float& speed = Field<float>(g_pawnData, 0x1F0);
         speed = (std::min)(speed + 1.0f, 4.0f);
@@ -255,6 +260,8 @@ int main(int argc, char** argv) {
                {0x143C40, reinterpret_cast<void*>(&FakeLook)},
                {0x4E7480, reinterpret_cast<void*>(&FakeUpdateEntities)},
                {0x143DE0, reinterpret_cast<void*>(&FakeSpeed)},
+               {0x9F2B0, reinterpret_cast<void*>(&FakeAnimate)},
+               {0xAC190, reinterpret_cast<void*>(&FakeAnimate)},
                {0x5178E0, reinterpret_cast<void*>(&FakeEntry)},
                {0xA4A2A0, reinterpret_cast<void*>(&FakePrepare)},
                {0xA4A180, reinterpret_cast<void*>(&FakeSetRate)},
@@ -472,6 +479,18 @@ int main(int argc, char** argv) {
     assert(speed == 2.0f);
     updateSpeed(listener, nullptr);
     assert(speed == 4.0f);
+    // The animation is told the speed without the hurry, for the player alone, and the speed is left as it was.
+    alignas(16) uint8_t beautifier[0x20] = {}, otherPawn[0x40] = {}, otherData[0x400] = {};
+    Field<uint8_t*>(otherPawn, 0x10) = otherData;
+    Field<float>(g_pawnData, 0x380) = Field<float>(otherData, 0x380) = 4.0f;
+    for (const uint32_t animate : {0x9F2B0u, 0xAC190u}) {
+        Field<uint8_t*>(beautifier, 0x10) = g_pawn;
+        At<void(__fastcall*)(uint8_t*, void*, float)>(animate)(beautifier, nullptr, 0.1f);
+        assert(g_animated == 2.0f && Field<float>(g_pawnData, 0x380) == 4.0f);
+        Field<uint8_t*>(beautifier, 0x10) = otherPawn;
+        At<void(__fastcall*)(uint8_t*, void*, float)>(animate)(beautifier, nullptr, 0.1f);
+        assert(g_animated == 4.0f);
+    }
     Player::SetRate(1.0f);
     updateSpeed(listener, nullptr);
     assert(speed == 3.0f);
