@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 
 namespace {
@@ -25,10 +26,19 @@ namespace {
     constexpr int kKeys[] = {VK_CAPITAL, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2, VK_LMENU, 'X', 'Z', 'V', 'B', 'T'};
     static_assert(std::size(kKeyNames) == std::size(kKeys));
 
+    // Choices, as the menu shows no number beside a slider. Bare numbers, as a slider saves them, so that what
+    // was set with one still counts.
+    const char* const kGameSpeeds[] = {"10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75"};
+    const char* const kPlayerSpeeds[] = {"10", "15", "20", "25", "30", "35", "40", "45", "50", "55",
+                                         "60", "65", "70", "75", "80", "85", "90", "95", "100"};
+    const char* const kDurations[] = {"3", "5", "8", "10", "12", "15", "20", "25", "30"};
+    const char* const kRoundSpeeds[] = {"50",  "75",  "100", "125", "150", "175", "200", "225",
+                                        "250", "275", "300", "325", "350", "375", "400"};
+
     int g_key = kKeys[0];
     float g_slowest = 0.3f;
     float g_playerSpeed = 0.6f;
-    float g_duration = 6.0f;
+    float g_duration = 15.0f;
     bool g_screen = true;
     bool g_sound = true;
     bool g_endless = false;
@@ -142,10 +152,11 @@ namespace {
     }
 
     void OnKey(const FCSE_SettingValue* value, void*) { g_key = kKeys[value->asChoice]; }
-    void OnSlowest(const FCSE_SettingValue* value, void*) { g_slowest = static_cast<float>(value->asSlider) / 100.0f; }
-    void OnPlayerSpeed(const FCSE_SettingValue* value, void*) { g_playerSpeed = static_cast<float>(value->asSlider) / 100.0f; }
-    void OnDuration(const FCSE_SettingValue* value, void*) { g_duration = static_cast<float>(value->asSlider); }
-    void OnRoundSpeed(const FCSE_SettingValue* value, void*) { Rounds::SetSpeed(static_cast<float>(value->asSlider)); }
+    float Number(const char* label) { return static_cast<float>(std::atoi(label)); }
+    void OnSlowest(const FCSE_SettingValue* value, void*) { g_slowest = Number(kGameSpeeds[value->asChoice]) / 100.0f; }
+    void OnPlayerSpeed(const FCSE_SettingValue* value, void*) { g_playerSpeed = Number(kPlayerSpeeds[value->asChoice]) / 100.0f; }
+    void OnDuration(const FCSE_SettingValue* value, void*) { g_duration = Number(kDurations[value->asChoice]); }
+    void OnRoundSpeed(const FCSE_SettingValue* value, void*) { Rounds::SetSpeed(Number(kRoundSpeeds[value->asChoice])); }
     void OnScreen(const FCSE_SettingValue* value, void*) { g_screen = value->asCheckbox; }
     void OnSound(const FCSE_SettingValue* value, void*) { g_sound = value->asCheckbox; }
     void OnEndless(const FCSE_SettingValue* value, void*) { g_endless = value->asCheckbox; }
@@ -176,10 +187,10 @@ extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
 
     const FCSE_Setting settings[] = {
         {"Key", FCSE_CHOICE(0), &OnKey, nullptr, kKeyNames, std::size(kKeyNames), 0, 0, nullptr, 0, 0},
-        {"Game speed (%)", FCSE_SLIDER(30), &OnSlowest, nullptr, nullptr, 0, 10, 75, nullptr, 0, 0},
-        {"Player speed (%)", FCSE_SLIDER(60), &OnPlayerSpeed, nullptr, nullptr, 0, 10, 100, nullptr, 0, 0},
-        {"Duration (s)", FCSE_SLIDER(6), &OnDuration, nullptr, nullptr, 0, 1, 30, nullptr, 0, 0},
-        {"Bullet speed (m/s)", FCSE_SLIDER(150), &OnRoundSpeed, nullptr, nullptr, 0, 50, 400, nullptr, 0, 0},
+        {"Game speed (%)", FCSE_CHOICE(4), &OnSlowest, nullptr, kGameSpeeds, std::size(kGameSpeeds), 0, 0, nullptr, 0, 0},
+        {"Player speed (%)", FCSE_CHOICE(10), &OnPlayerSpeed, nullptr, kPlayerSpeeds, std::size(kPlayerSpeeds), 0, 0, nullptr, 0, 0},
+        {"Duration (s)", FCSE_CHOICE(5), &OnDuration, nullptr, kDurations, std::size(kDurations), 0, 0, nullptr, 0, 0},
+        {"Bullet speed (m/s)", FCSE_CHOICE(4), &OnRoundSpeed, nullptr, kRoundSpeeds, std::size(kRoundSpeeds), 0, 0, nullptr, 0, 0},
         {"Screen effects", FCSE_CHECKBOX(true), &OnScreen, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},
         {"Sound effects", FCSE_CHECKBOX(true), &OnSound, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},
         {"Debug: infinite bullet time", FCSE_CHECKBOX(false), &OnEndless, nullptr, nullptr, 0, 0, 0, nullptr, 0, 0},

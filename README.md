@@ -24,7 +24,7 @@ Under `[Bullet Time]` in `bin\fcse.ini` and on FCSE's Mod Configuration Menu:
 | `Key` | Caps Lock |
 | `Game speed (%)` | 30 |
 | `Player speed (%)`, never below the game's | 60 |
-| `Duration (s)` | 6 |
+| `Duration (s)` | 15 |
 | `Bullet speed (m/s)`, in game time, of the enemies' rounds | 150 |
 | `Screen effects`, the ripples included but not the gauge | on |
 | `Sound effects` | on |
