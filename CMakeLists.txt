@@ -27,5 +27,6 @@ set_target_properties(BulletTime PROPERTIES OUTPUT_NAME "BulletTime" PREFIX "" C
 if(MINGW)
   # No runtime DLLs to ship beside the plugin.
   target_link_options(BulletTime PRIVATE -static -static-libgcc -static-libstdc++)
-  target_compile_options(BulletTime PRIVATE -Wall -Wextra)
+  # The game calls in with its stack aligned to only 4, and is handed buffers it needs aligned to 16.
+  target_compile_options(BulletTime PRIVATE -Wall -Wextra -mstackrealign)
 endif()

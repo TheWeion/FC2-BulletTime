@@ -254,7 +254,14 @@ namespace {
         Field<uint32_t>(entry, 0) = 77;
         Field<float>(entry, 0x10) = 300.0f; // 300 m along +X from the origin
         Field<float>(entry, 0x1C) = 1.0f;
-        At<void(__fastcall*)(uint8_t*, void*, const uint8_t*)>(0x115680)(g_gun, nullptr, entry);
+        // From a stack aligned to only 4, each way in turn, as the game promises no more.
+        static uint32_t calls = 0;
+        const uint32_t shift = calls++ % 4 * 4;
+        void* gun = g_gun;
+        asm volatile("sub %1, %%esp; push %2; call *%3; add %1, %%esp"
+                     : "+c"(gun)
+                     : "S"(shift), "D"(entry), "b"(g_base + 0x115680)
+                     : "eax", "edx", "memory", "cc");
     }
     void Frame(float seconds) {
         At<void(__fastcall*)(uint8_t*, void*, float, uint32_t)>(0x1022D0)(g_manager + 4, nullptr, seconds, 0);
