@@ -194,6 +194,36 @@ namespace {
         return g_originalPlay(component, unused, clip, loop);
     }
 
+    // Attaches something with a simple component to a full one, whose clips then play on both, as a door or a
+    // car's is to the arms that open it. Its clip starts by the clock of those arms but is stepped in its own
+    // update, so it goes by theirs too: by the world's, a door the player opens would not have begun to.
+    using AttachFn = void(__fastcall*)(void* component, void* unused, const void* name, const uint8_t* partner,
+                                       Word bone, const void* offset, const void* turn, Word flag);
+    FCSE::Relocation<AttachFn> g_attach{FCSE::Uplay(0x005249D0)};
+    AttachFn g_originalAttach = nullptr;
+    // An entity's component of a class, here CSimpleAnimationComponent's.
+    using ComponentFn = const void*(__fastcall*)(const uint8_t* entity, void* unused, const void* type);
+    FCSE::Relocation<ComponentFn> g_component{FCSE::Uplay(0x004E2CC0)};
+    FCSE::Relocation<const void*> g_simple{FCSE::Uplay(0x00FDF2F0)};
+
+    void __fastcall AttachDetour(void* component, void* unused, const void* name, const uint8_t* partner, Word bone,
+                                 const void* offset, const void* turn, Word flag) {
+        // Looked up first, as the engine lets go of the proxy.
+        const uint8_t* entity = partner != nullptr ? Field<const uint8_t*>(partner, kProxyEntity) : nullptr;
+        const void* simple = entity != nullptr ? g_component(entity, nullptr, g_simple.get()) : nullptr;
+        if (simple != nullptr) {
+            const auto lead = g_leads.find(component);
+            const auto own = g_leads.find(simple);
+            if (lead == g_leads.end()) {
+                g_leads.erase(simple);
+            } else if (own == g_leads.end() || !own->second.player || !lead->second.player) {
+                // Not one that is the player's already, as their gun, which stops being so once dropped.
+                g_leads[simple] = {lead->second.player, lead->second.left, lead->second.player};
+            }
+        }
+        g_originalAttach(component, unused, name, partner, bone, offset, turn, flag);
+    }
+
     // Starts a clip on two components at once, a gun and the arms that draw it, both timed by the first's
     // clock, so from here on they go by the same one: the player's if either does, or the one further ahead.
     using PairFn = uint32_t(__fastcall*)(void* component, void* unused, Word clip, void* partner, Word a, Word b);
@@ -242,6 +272,9 @@ bool BulletTime::Animation::Install() {
     }
     if (!Hook(g_handItem, &HandItemDetour, &g_originalHandItem)) {
         FCSE::Logf("animation: the items put in the player's hands cannot be told apart, so a syringe can be out of step");
+    }
+    if (!g_component || !g_simple || !Hook(g_attach, &AttachDetour, &g_originalAttach)) {
+        FCSE::Logf("animation: what the player opens cannot be told apart, so a door can stay shut or stop halfway");
     }
     return true;
 }

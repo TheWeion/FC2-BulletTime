@@ -249,7 +249,16 @@ namespace {
     }
     void __fastcall FakeUnlist(uint8_t* proxy) { g_unlisted += proxy == g_grenadeProxy; }
     void __cdecl FakeFree(void* memory) { g_freed += memory == g_grenadeProxy; }
+    // A door, whose component plays its part of the clip of whoever opens it, once attached to theirs.
+    alignas(4) uint8_t g_doorProxy[0x10], g_door[0x100], g_doorComponent[0x20];
+    void __fastcall FakeAttach(void*, void*, const void*, uint8_t* proxy, uint32_t, const void*, const void*, uint32_t) {
+        // As the engine's, it lets go of the proxy it was handed.
+        Field<void*>(proxy, 0xC) = nullptr;
+    }
     uint8_t* __fastcall FakeComponent(uint8_t* entity, void*, const void* type) {
+        if (entity == g_door) {
+            return type == g_base + 0xFDF2F0 ? g_doorComponent : nullptr;
+        }
         return entity == g_grenade && type == g_base + 0xFDF308 ? g_explosive : nullptr;
     }
     void __fastcall FakeExplode(uint8_t* explosive) { Field<bool>(explosive, 0x155) = true; }
@@ -316,6 +325,7 @@ int main(int argc, char** argv) {
                {0xA4A180, reinterpret_cast<void*>(&FakeSetRate)},
                {0x521EB0, reinterpret_cast<void*>(&FakePair)},
                {0x13B5B0, reinterpret_cast<void*>(&FakeHandItem)},
+               {0x5249D0, reinterpret_cast<void*>(&FakeAttach)},
                {0x5177B0, reinterpret_cast<void*>(&FakeRun)},
                {0x603C0, reinterpret_cast<void*>(&FakeRunPose)},
                {0x60420, reinterpret_cast<void*>(&FakeStartPose)},
@@ -550,6 +560,20 @@ int main(int argc, char** argv) {
     const float left = g_entryRead - clock;
     frame();
     assert(same(update() - clock, left));
+    // A door the player opens is stepped in its own update, by the clock its clip was started by: theirs. One
+    // someone else opens after them goes by the world's again.
+    const auto open = [&](void* by) {
+        Field<void*>(g_doorProxy, 0xC) = g_door;
+        At<void(__fastcall*)(void*, void*, const void*, void*, uint32_t, const void*, const void*, uint32_t)>(0x5249D0)(
+            by, nullptr, nullptr, g_doorProxy, 0, nullptr, nullptr, 0);
+        Field<void*>(step, 0xC0) = g_doorComponent;
+    };
+    open(g_components[1]);
+    assert(update() > clock + 0.1f && same(update(), ask(g_components[1])));
+    frame();
+    assert(same(update(), ask(g_components[1])));
+    open(stranger);
+    assert(same(update(), clock));
     // Riding, the player is updated as a part of the car: they and their gun go by their own time, and the car
     // and who sits beside them by the world's.
     frame();
