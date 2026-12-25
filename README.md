@@ -45,7 +45,7 @@ ninja -C build
 
 From Windows, configure with an x86 MSVC toolchain (`cmake -B build -A Win32`). Copy `build/BulletTime.dll` to `<game>\bin\plugins\` and start the game with `FCSE.exe` (plugin API 10, FCSE 1.5.0 or later).
 
-- `tests/run.sh` runs the logic tests, then the whole plugin on the real `Dunia.dll` (Steam) under wine with the engine's functions faked.
+- `tests/run.sh` runs the logic tests, then the whole plugin on the real `Dunia.dll` (Steam) under wine with the engine's functions faked. Set `FC2_DUNIA` to that file's path, or the second part is skipped.
 - `tools/compile_shaders.sh` rebuilds the `*_ps.h` files after a change to a shader.
 
 ## Releases
