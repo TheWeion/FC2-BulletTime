@@ -9,6 +9,7 @@
 
 namespace {
     using BulletTime::Field;
+    using Word = uint32_t;
 
     // The animation system's context, which holds the clock: a float of seconds, moved on once a frame.
     FCSE::Relocation<uint8_t**> g_context{FCSE::Uplay(0x01605630)};
@@ -20,6 +21,8 @@ namespace {
     float g_lead = 0.0f;
     // The world's clock as of the last time that grew.
     float g_grown = -1.0f;
+    // Whether the components' own code is hooked, without which nothing may be told another time.
+    bool g_installed = false;
 
     // The components that have been the player's. One that no longer is, as a gun dropped, keeps the lead it
     // left with, for its clips' sake; so does whatever is made where one was, which only ever sees it steady.
@@ -61,15 +64,44 @@ namespace {
 
         static float World(const uint8_t* context) { return g_world != nullptr ? *g_world : Field<float>(context, kClock); }
 
+        // The same for the whole of the player's update.
+        static void SetPlayers(bool updating) {
+            uint8_t* context = *g_context.get();
+            if (updating == g_players || context == nullptr) {
+                return;
+            }
+            g_players = updating;
+            float& clock = Field<float>(context, kClock);
+            if (updating) {
+                g_playersWorld = clock;
+                g_world = &g_playersWorld;
+                clock += g_lead;
+            } else {
+                clock = g_playersWorld;
+                g_world = nullptr;
+            }
+        }
+
     private:
+        static inline bool g_players = false;
+        static inline float g_playersWorld = 0.0f;
         static inline const float* g_world = nullptr;
         float* m_clock = nullptr;
         float m_was = 0.0f;
         const float* m_worldWas = nullptr;
     };
 
-    // Before anything in the component asks the time: whose clock it goes by, and once a frame, how far ahead
-    // the player's is.
+    // Once a frame, how far ahead the player's is.
+    void Grow() {
+        const uint8_t* context = *g_context.get();
+        const float extra = BulletTime::Player::ExtraSeconds();
+        if (extra > 0.0f && context != nullptr && g_grown != OwnClock::World(context)) {
+            g_grown = OwnClock::World(context);
+            g_lead += extra;
+        }
+    }
+
+    // Before anything in the component asks the time: whose clock it goes by.
     void Follow(const void* component) {
         if (!BulletTime::Player::Updating()) {
             const auto lead = g_leads.find(component);
@@ -77,12 +109,6 @@ namespace {
                 lead->second = {false, g_lead};
             }
             return;
-        }
-        const uint8_t* context = *g_context.get();
-        const float extra = BulletTime::Player::ExtraSeconds();
-        if (extra > 0.0f && context != nullptr && g_grown != OwnClock::World(context)) {
-            g_grown = OwnClock::World(context);
-            g_lead += extra;
         }
         g_leads[component].player = true;
     }
@@ -100,6 +126,17 @@ namespace {
     StepFn g_originalStart = nullptr;
     constexpr ptrdiff_t kTaskComponent = 0x30;
     constexpr ptrdiff_t kStepComponent = 0xC0;
+    // The same two for the component that lays a held weapon's pose over the arms, which times its changes of
+    // pose by the clock too: on the world's they would trail the arms, and the sights with them.
+    FCSE::Relocation<StepFn> g_runPose{
+        FCSE::Pattern("D9 44 24 04 8B C1 8B 4C 24 08 8B 50 10 51 51 8B 48 28 D9 1C 24 03 48 14 FF D2 C2 08 00")};
+    FCSE::Relocation<StepFn> g_startPose{
+        FCSE::Pattern("56 8B F1 57 8D 7E 04 8B CF E8 ?? ?? ?? ?? D9 44 24 0C 8B 44 24 10 8B 96 A8 00 00 00 50 51 8B "
+                      "8E B8 00 00 00")};
+    StepFn g_originalRunPose = nullptr;
+    StepFn g_originalStartPose = nullptr;
+    constexpr ptrdiff_t kPoseTaskComponent = 0x28;
+    constexpr ptrdiff_t kPoseStepComponent = 0xB8;
 
     template <ptrdiff_t Component, StepFn& Original>
     void __fastcall StepDetour(uint8_t* step, void* unused, float seconds, uint32_t mask) {
@@ -124,7 +161,6 @@ namespace {
             return BulletTime::Hook(FCSE::Relocation<Fn>{FCSE::Uplay(Rva)}, &Detour, &original);
         }
     };
-    using Word = uint32_t;
 
     // Puts one of a pawn's items in its hand, in the middle of an animation, and starts the item's own clip.
     // Nothing else says yet that the item is the player's, so its clip would start by the world's clock and
@@ -177,6 +213,16 @@ namespace {
     }
 }
 
+void BulletTime::Animation::SetPlayers(bool updating) {
+    if (!g_installed) {
+        return;
+    }
+    if (updating) {
+        Grow();
+    }
+    OwnClock::SetPlayers(updating);
+}
+
 bool BulletTime::Animation::Install() {
     // The steps last: until they are in, no component has a clock of its own.
     if (!g_context || !g_run || !g_start ||
@@ -188,6 +234,11 @@ bool BulletTime::Animation::Install() {
         !Hook(g_run, &StepDetour<kTaskComponent, g_originalRun>, &g_originalRun)) {
         FCSE::Logf("animation: the animations' clock was not found, so the player's are as slow as everyone's");
         return false;
+    }
+    g_installed = true;
+    if (!Hook(g_startPose, &StepDetour<kPoseStepComponent, g_originalStartPose>, &g_originalStartPose) ||
+        !Hook(g_runPose, &StepDetour<kPoseTaskComponent, g_originalRunPose>, &g_originalRunPose)) {
+        FCSE::Logf("animation: the weapon's pose cannot be timed, so the sights can trail the arms");
     }
     if (!Hook(g_handItem, &HandItemDetour, &g_originalHandItem)) {
         FCSE::Logf("animation: the items put in the player's hands cannot be told apart, so a syringe can be out of step");

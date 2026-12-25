@@ -8,4 +8,8 @@ namespace BulletTime::Animation {
 // are as slow as everyone's.
 bool Install();
 
+// As the player's update begins and ends: in between, whatever asks the animations' clock is told the player's,
+// not only the components' own code. Asked for by gameplay code, a clip would else be timed by the world's.
+void SetPlayers(bool updating);
+
 }

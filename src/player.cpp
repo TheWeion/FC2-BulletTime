@@ -1,5 +1,6 @@
 #include "player.h"
 
+#include "animation.h"
 #include "engine.h"
 
 #include <initializer_list>
@@ -77,11 +78,13 @@ namespace {
         g_player = nullptr;
         g_tasksBegin = g_tasksEnd = nullptr;
         g_updating = false;
+        BulletTime::Animation::SetPlayers(false);
     }
 
     void SetUpdating(FCSE_MidHookContext* ctx, bool updating) {
         g_updating = updating;
         *reinterpret_cast<float*>(ctx->esp + kSecondsArgument) = updating ? g_seconds * g_rate : g_seconds;
+        BulletTime::Animation::SetPlayers(updating);
     }
 
     bool Carries(const uint8_t* entity, const uint8_t* other) {

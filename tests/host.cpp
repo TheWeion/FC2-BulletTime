@@ -211,6 +211,8 @@ namespace {
     // Walks a list of two entities as the engine's loop does, noting the seconds each is given.
     float g_given[2] = {};
     float g_tasksGiven[8] = {};
+    // The clock as gameplay code in each entity's update finds it.
+    float g_bare[2] = {};
     const uint8_t* g_entities[2][2] = {{g_gunEntity, nullptr}, {g_playerEntity, nullptr}};
     void __fastcall FakeUpdateEntities(void*, void*, float seconds, uint32_t) {
         alignas(4) uint8_t stack[0x460] = {};
@@ -221,6 +223,7 @@ namespace {
             ctx.esp = reinterpret_cast<uintptr_t>(stack);
             g_mids.at(0x4E75C7)(&ctx);
             g_given[i] = Field<float>(stack, 0x45C);
+            g_bare[i] = Field<float>(g_animation, 0x10);
             // One with a list has its animation run by the fourth task in it, the player's.
             const auto* tasks = reinterpret_cast<const uint8_t* const*>(g_entities[i][1]);
             for (int task = 0; tasks != nullptr && tasks[task] != nullptr; task++) {
@@ -235,6 +238,13 @@ namespace {
                 UpdateAnimation(i, g_given[i]);
             }
         }
+    }
+    // The held weapon's pose, whose steps are laid out a little apart from the animation's.
+    void __fastcall FakeRunPose(uint8_t* task, void*, float, uint32_t) {
+        g_entryRead = Field<void*>(task, 0x28) != nullptr ? Field<float>(g_animation, 0x10) : -1.0f;
+    }
+    void __fastcall FakeStartPose(uint8_t* step, void*, float, uint32_t) {
+        g_entryRead = Field<void*>(step, 0xB8) != nullptr ? Field<float>(g_animation, 0x10) : -1.0f;
     }
     // Eases a metre a second toward 4.
     // The speed the animation is told.
@@ -293,6 +303,8 @@ int main(int argc, char** argv) {
                {0x521EB0, reinterpret_cast<void*>(&FakePair)},
                {0x13B5B0, reinterpret_cast<void*>(&FakeHandItem)},
                {0x5177B0, reinterpret_cast<void*>(&FakeRun)},
+               {0x603C0, reinterpret_cast<void*>(&FakeRunPose)},
+               {0x60420, reinterpret_cast<void*>(&FakeStartPose)},
                {0x517800, reinterpret_cast<void*>(&FakeStart)}};
     *At<void**>(0x1605630) = g_animation;
     for (int i = 0; i < 2; i++) {
@@ -470,6 +482,8 @@ int main(int argc, char** argv) {
     // The world's own is left as it was, and the player's is twice as far, in both kinds of step.
     assert(same(clock, 0.10f) && same(g_read[0][0], 0.10f) && same(g_read[0][1], 0.10f));
     assert(same(g_read[1][0], 0.21f) && same(g_read[1][1], 0.21f));
+    // So does anything else that asks in the player's update, and in no one else's.
+    assert(same(g_bare[0], 0.10f) && same(g_bare[1], 0.21f));
     // The last clip asked for was of the world's, from within the player's update.
     assert(same(g_entryRead, 0.10f));
     // Back at one speed the player's keeps its lead, and a clip asked for outside the update is timed by it.
@@ -546,6 +560,17 @@ int main(int argc, char** argv) {
     g_entities[1][1] = nullptr;
     frame();
     assert(same(g_given[1], 0.02f) && same(g_read[1][0] - clock, ahead + 0.02f));
+    // The held weapon's pose keeps the time of the arms it is laid over, and another's the world's.
+    for (const auto& [rva, component] : {std::pair{0x603C0u, 0x28}, std::pair{0x60420u, 0xB8}}) {
+        alignas(4) uint8_t pose[0x100] = {};
+        const auto run = At<void(__fastcall*)(uint8_t*, void*, float, uint32_t)>(rva);
+        Field<void*>(pose, component) = g_components[1];
+        run(pose, nullptr, 0.01f, 0);
+        assert(same(g_entryRead, ask(g_components[1])) && g_entryRead > clock + 0.1f);
+        Field<void*>(pose, component) = pose;
+        run(pose, nullptr, 0.01f, 0);
+        assert(same(g_entryRead, clock));
+    }
     std::puts("animation: ok");
     alignas(4) uint8_t listener[0x30] = {};
     Field<void*>(listener, 0x20) = g_pawn;
