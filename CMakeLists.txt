@@ -19,6 +19,7 @@ add_library(BulletTime SHARED
   src/rounds.cpp
   src/screen.cpp
   src/sound.cpp
+  src/thrown.cpp
 )
 target_include_directories(BulletTime PRIVATE src external/fcse)
 target_link_libraries(BulletTime PRIVATE winmm)

@@ -4,6 +4,7 @@
 #include "flight.h"
 #include "player.h"
 #include "screen.h"
+#include "thrown.h"
 #include "wake.h"
 
 #include <algorithm>
@@ -134,6 +135,7 @@ namespace {
         float flown;
         // How far its tracer goes.
         float traced;
+        bool players;
     };
     std::vector<Round> g_rounds;
     std::vector<BulletTime::Wake> g_wakes;
@@ -245,7 +247,8 @@ namespace {
         }
         // The player's rounds go by the player's time, as in the games this is after.
         const bool players = IsPlayers(strategy);
-        Round round{strategy, *entry, players ? g_speed * BulletTime::Player::Rate() : g_speed, 0.0f, first};
+        Round round{strategy, *entry, players ? g_speed * BulletTime::Player::Rate() : g_speed, 0.0f, first,
+                    players};
         FindMuzzle(strategy, entry->path, g_muzzle);
         g_shotSpeed = round.speed;
         const uint32_t countdown = Field<uint32_t>(strategy, kTracerCountdown);
@@ -313,6 +316,14 @@ namespace {
     bool Fly(Round& round, float seconds) {
         const Ahead ahead = Look(round.entry.path, round.flown - kSlack);
         const float to = round.flown + round.speed * seconds;
+        if (round.players) {
+            float start[3], end[3];
+            round.entry.path.At(round.flown, start);
+            round.entry.path.At((std::min)(to, ahead.first), end);
+            if (BulletTime::Thrown::SetOff(start, end)) {
+                return false;
+            }
+        }
         if (ahead.count > 0 && ahead.first <= to) {
             // The engine's walk through the hits does the rest: what the round pierces, whom it hurts.
             Run(Part::Impact, round.strategy, round.entry, {ahead.hits.data(), ahead.count, kBorrowed});
@@ -343,6 +354,9 @@ namespace {
     // Before the manager walks its traces, which adding one would move under it.
     void __fastcall UpdateTracesDetour(uint8_t* base, void* unused, float seconds, uint32_t unread) {
         g_manager = base - kSecondBase;
+        if (seconds > 0.0f) {
+            BulletTime::Thrown::Move(seconds);
+        }
         if (seconds > 0.0f && !g_rounds.empty()) {
             // A hit can destroy a gun, whose rounds are then marked, and fire others, so by index and by copy.
             for (size_t i = 0; i < g_rounds.size(); i++) {
@@ -399,4 +413,5 @@ void BulletTime::Rounds::Clear() {
     g_wakes.clear();
     Screen::SetWakes(g_wakes);
     g_manager = nullptr;
+    Thrown::Clear();
 }

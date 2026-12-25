@@ -52,6 +52,20 @@ struct Path {
     }
 };
 
+// How near two points come to each other as each goes straight from one place to another in the same time.
+inline float Nearest(const float (&a0)[3], const float (&a1)[3], const float (&b0)[3], const float (&b1)[3]) {
+    float apart[3], change[3];
+    float dot = 0.0f, square = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        apart[i] = a0[i] - b0[i];
+        change[i] = a1[i] - b1[i] - apart[i];
+        dot -= apart[i] * change[i];
+        square += change[i] * change[i];
+    }
+    const float when = square > 0.0f ? std::clamp(dot / square, 0.0f, 1.0f) : 0.0f;
+    return std::hypot(apart[0] + change[0] * when, apart[1] + change[1] * when, apart[2] + change[2] * when);
+}
+
 struct Ahead {
     std::array<Hit, kMostHits> hits;
     uint32_t count = 0;

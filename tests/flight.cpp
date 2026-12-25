@@ -69,6 +69,11 @@ int main() {
     assert(view.Project({1.0f, 10.0f, 1.0f}, uv, depth) && Near(uv[0], 0.55f) && Near(uv[1], 0.4f));
     assert(!view.Project({0.0f, -1.0f, 0.0f}, uv, depth));
 
+    // They cross at the middle; pass a metre apart; and one that stays put is met at the end.
+    assert(Near(BulletTime::Nearest({0, 0, 0}, {10, 0, 0}, {5, -5, 0}, {5, 5, 0}), 0.0f));
+    assert(Near(BulletTime::Nearest({0, 0, 0}, {10, 0, 0}, {5, -5, 1}, {5, 5, 1}), 1.0f));
+    assert(Near(BulletTime::Nearest({0, 0, 0}, {10, 0, 0}, {13, 4, 0}, {13, 4, 0}), 5.0f));
+
     // Endless, it stays full and on.
     BulletTime::Meter endless;
     endless.Tick(0.0f, true, 6.0f, true);

@@ -8,6 +8,7 @@
 #include "rounds.h"
 #include "screen.h"
 #include "sound.h"
+#include "thrown.h"
 
 #include <windows.h>
 
@@ -182,7 +183,9 @@ extern "C" __declspec(dllexport) bool FCSE_Load(const FCSE_PluginAPI* api) {
     if (g_playerRate) {
         Animation::Install();
     }
-    Rounds::Install();
+    if (Rounds::Install()) {
+        Thrown::Install();
+    }
     Sound::Install();
     Screen::Install();
 

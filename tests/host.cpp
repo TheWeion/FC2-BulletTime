@@ -239,6 +239,20 @@ namespace {
             }
         }
     }
+    // A thrown grenade: its proxy, its entity and its explosive.
+    alignas(4) uint8_t g_grenadeProxy[0x10], g_grenade[0x100], g_explosive[0x200];
+    int g_unlisted = 0, g_freed = 0;
+    uint8_t** __fastcall FakeSpawn(void*, void*, uint8_t** made) {
+        ++Field<int32_t>(g_grenadeProxy, 8);
+        *made = g_grenadeProxy;
+        return made;
+    }
+    void __fastcall FakeUnlist(uint8_t* proxy) { g_unlisted += proxy == g_grenadeProxy; }
+    void __cdecl FakeFree(void* memory) { g_freed += memory == g_grenadeProxy; }
+    uint8_t* __fastcall FakeComponent(uint8_t* entity, void*, const void* type) {
+        return entity == g_grenade && type == g_base + 0xFDF308 ? g_explosive : nullptr;
+    }
+    void __fastcall FakeExplode(uint8_t* explosive) { Field<bool>(explosive, 0x155) = true; }
     // The held weapon's pose, whose steps are laid out a little apart from the animation's.
     void __fastcall FakeRunPose(uint8_t* task, void*, float, uint32_t) {
         g_entryRead = Field<void*>(task, 0x28) != nullptr ? Field<float>(g_animation, 0x10) : -1.0f;
@@ -305,6 +319,7 @@ int main(int argc, char** argv) {
                {0x5177B0, reinterpret_cast<void*>(&FakeRun)},
                {0x603C0, reinterpret_cast<void*>(&FakeRunPose)},
                {0x60420, reinterpret_cast<void*>(&FakeStartPose)},
+               {0x1AABE0, reinterpret_cast<void*>(&FakeSpawn)},
                {0x517800, reinterpret_cast<void*>(&FakeStart)}};
     *At<void**>(0x1605630) = g_animation;
     for (int i = 0; i < 2; i++) {
@@ -316,6 +331,10 @@ int main(int argc, char** argv) {
     }
     Jump(g_base + 0x831870, reinterpret_cast<void*>(&FakeTerminal));
     Jump(g_base + 0x156BA0, reinterpret_cast<void*>(&FakeWielder));
+    Jump(g_base + 0x29B7F0, reinterpret_cast<void*>(&FakeUnlist));
+    Jump(g_base + 0x228AD0, reinterpret_cast<void*>(&FakeFree));
+    Jump(g_base + 0x4E2CC0, reinterpret_cast<void*>(&FakeComponent));
+    Jump(g_base + 0x15F190, reinterpret_cast<void*>(&FakeExplode));
     Jump(g_base + 0x4DD4F0, reinterpret_cast<void*>(&FakeLock));
     Jump(g_base + 0x60BA0, reinterpret_cast<void*>(&FakeGraphic));
     Jump(g_base + 0x51D2F0, reinterpret_cast<void*>(&FakeBone));
@@ -610,4 +629,43 @@ int main(int argc, char** argv) {
     Frame(0.11f);
     assert(g_applied.size() == 1);
     std::puts("player: ok");
+
+    // A grenade crossing 15 m out is set off by the player's round, which ends there, and by no one else's, nor
+    // in a hand, nor lying still; and it is let go of after.
+    const auto toss = [&](bool players, bool held, float metres, float above = 0.0f) {
+        Frame(1.0f);
+        Field<int32_t>(g_grenadeProxy, 8) = 0;
+        Field<void*>(g_grenadeProxy, 0xC) = g_grenade;
+        Field<void*>(g_grenade, 0xC8) = held ? g_playerEntity : g_grenade;
+        Field<bool>(g_explosive, 0x155) = false;
+        g_unlisted = g_freed = 0;
+        uint8_t* made = nullptr;
+        assert(At<uint8_t**(__fastcall*)(void*, void*, uint8_t**)>(0x1AABE0)(nullptr, nullptr, &made) == &made);
+        assert(Field<int32_t>(g_grenadeProxy, 8) == 2);
+        g_playersGun = players;
+        Reset();
+        g_scene = {Target(30.0f)};
+        float* place = &Field<float>(g_grenade, 0x60);
+        place[0] = 15.0f;
+        place[1] = -4.0f * metres;
+        place[2] = above;
+        Frame(0.0125f);
+        Fire();
+        for (int i = 0; i < 20; i++) {
+            place[1] += metres;
+            Frame(0.0125f);
+        }
+        const bool set = Field<bool>(g_explosive, 0x155);
+        assert(g_applied.size() == (set ? 1u : 2u));
+        // The engine lets go of it, and then the entity goes. Whoever is last to let go frees it: the engine
+        // when it went off, as the plugin had no more use for it.
+        --Field<int32_t>(g_grenadeProxy, 8);
+        Field<void*>(g_grenadeProxy, 0xC) = nullptr;
+        Frame(0.0125f);
+        assert(Field<int32_t>(g_grenadeProxy, 8) == 0 && g_unlisted == !set && g_freed == !set);
+        return set;
+    };
+    assert(toss(true, false, 0.05f) && !toss(false, false, 0.05f) && !toss(true, true, 0.05f));
+    assert(!toss(true, false, 0.0f) && !toss(true, false, 0.05f, 0.5f));
+    std::puts("thrown: ok");
 }
