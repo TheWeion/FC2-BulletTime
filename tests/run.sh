@@ -10,4 +10,4 @@ build-tests/flight
 [ -f "$FC2_DUNIA" ] || { echo "FC2_DUNIA: no such file: $FC2_DUNIA" >&2; exit 1; }
 i686-w64-mingw32-g++ -std=c++20 -O1 -g -Wall -Wextra -mstackrealign -static -Isrc -Iexternal/fcse tests/host.cpp src/*.cpp \
   -o build-tests/host.exe -lwinmm
-WINEDEBUG=-all wine build-tests/host.exe "Z:$FC2_DUNIA"
+WINEDEBUG=-all wine build-tests/host.exe "$(WINEDEBUG=-all winepath -w "$FC2_DUNIA")"
