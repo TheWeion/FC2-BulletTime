@@ -261,6 +261,7 @@ namespace {
         g_entryRead = Field<float>(g_animation, 0x10);
         Field<void*>(proxy, 0xC) = nullptr;
     }
+    void __fastcall FakeCue(void*, void*, uint8_t* proxy, uint32_t) { FakeDrive(nullptr, nullptr, proxy, 0, 0); }
     void* __fastcall FakeComponent(uint8_t* entity, void*, const void* type) {
         if (entity == g_driverEntity) {
             return type == g_base + 0xFDF190 ? g_driver : nullptr;
@@ -335,6 +336,7 @@ int main(int argc, char** argv) {
                {0x521EB0, reinterpret_cast<void*>(&FakePair)},
                {0x13B5B0, reinterpret_cast<void*>(&FakeHandItem)},
                {0x517160, reinterpret_cast<void*>(&FakeDrive)},
+               {0x517400, reinterpret_cast<void*>(&FakeCue)},
                {0x5177B0, reinterpret_cast<void*>(&FakeRun)},
                {0x603C0, reinterpret_cast<void*>(&FakeRunPose)},
                {0x60420, reinterpret_cast<void*>(&FakeStartPose)},
@@ -572,30 +574,38 @@ int main(int argc, char** argv) {
     assert(same(update() - clock, left));
     // A door the player opens is stepped in its own update, by the clock its clip was started by: theirs. One
     // someone else opens goes by the world's, though it is attached to the player too, before them or after,
-    // as a guard's is that is opened for the player.
+    // as a guard's is that is opened for the player. The same whichever way its clip is asked for.
     Field<void*>(step, 0xC0) = g_doorComponent;
     const auto attach = [](void* to) {
         Field<void*>(g_doorProxy, 0xC) = g_door;
         At<void(__fastcall*)(void*, void*, const void*, void*, uint32_t, const void*, const void*, uint32_t)>(0x5249D0)(
             to, nullptr, nullptr, g_doorProxy, 0, nullptr, nullptr, 0);
     };
-    const auto drive = [](void* by) {
-        g_driver = by;
-        Field<void*>(g_driverProxy, 0xC) = g_driverEntity;
-        At<void(__fastcall*)(void*, void*, void*, uint32_t, uint32_t)>(0x517160)(g_doorComponent, nullptr, g_driverProxy, 0, 0);
-        return g_entryRead;
-    };
-    attach(g_components[1]);
-    assert(same(drive(g_components[1]), ask(g_components[1])) && same(update(), g_entryRead) && update() > clock + 0.1f);
-    frame();
-    assert(same(update(), ask(g_components[1])));
-    attach(stranger);
-    attach(g_components[1]);
-    assert(same(drive(stranger), clock) && same(update(), clock));
-    attach(g_components[1]);
-    assert(same(update(), clock));
-    frame();
-    assert(same(update(), clock));
+    for (const bool cued : {false, true}) {
+        const auto drive = [&](void* by) {
+            g_driver = by;
+            Field<void*>(g_driverProxy, 0xC) = g_driverEntity;
+            if (cued) {
+                At<void(__fastcall*)(void*, void*, void*, uint32_t)>(0x517400)(g_doorComponent, nullptr, g_driverProxy, 0);
+            } else {
+                At<void(__fastcall*)(void*, void*, void*, uint32_t, uint32_t)>(0x517160)(g_doorComponent, nullptr,
+                                                                                        g_driverProxy, 0, 0);
+            }
+            return g_entryRead;
+        };
+        attach(g_components[1]);
+        assert(same(drive(g_components[1]), ask(g_components[1])) && same(update(), g_entryRead) &&
+               update() > clock + 0.1f);
+        frame();
+        assert(same(update(), ask(g_components[1])));
+        attach(stranger);
+        attach(g_components[1]);
+        assert(same(drive(stranger), clock) && same(update(), clock));
+        attach(g_components[1]);
+        assert(same(update(), clock));
+        frame();
+        assert(same(update(), clock));
+    }
     // Riding, the player is updated as a part of the car: they and their gun go by their own time, and the car
     // and who sits beside them by the world's.
     frame();

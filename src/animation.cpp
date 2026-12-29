@@ -201,13 +201,18 @@ namespace {
     using DriveFn = void(__fastcall*)(void* simple, void* unused, const uint8_t* driver, Word clip, Word other);
     FCSE::Relocation<DriveFn> g_drive{FCSE::Uplay(0x00517160)};
     DriveFn g_originalDrive = nullptr;
+    // The other way it is asked to: by a moment in the arms' own clip, as most doors are.
+    using CueFn = void(__fastcall*)(void* simple, void* unused, const uint8_t* driver, Word clip);
+    FCSE::Relocation<CueFn> g_cue{
+        FCSE::Pattern("83 EC 58 53 55 56 57 6A 00 68 80 00 00 00 89 4C 24 18 E8 ?? ?? ?? ?? 83 C4 08 85 C0 74")};
+    CueFn g_originalCue = nullptr;
     // An entity's component of a class, here CAnimationComponent's.
     using ComponentFn = const void*(__fastcall*)(const uint8_t* entity, void* unused, const void* type);
     FCSE::Relocation<ComponentFn> g_component{FCSE::Uplay(0x004E2CC0)};
     FCSE::Relocation<const void*> g_full{FCSE::Uplay(0x00FDF190)};
 
-    void __fastcall DriveDetour(void* simple, void* unused, const uint8_t* driver, Word clip, Word other) {
-        // Looked up first, as the engine lets go of the proxy.
+    // Before the engine's own code, which lets go of the driver's proxy.
+    void GoBy(const void* simple, const uint8_t* driver) {
         const uint8_t* entity = driver != nullptr ? Field<const uint8_t*>(driver, kProxyEntity) : nullptr;
         const void* component = entity != nullptr ? g_component(entity, nullptr, g_full.get()) : nullptr;
         if (component != nullptr) {
@@ -220,8 +225,18 @@ namespace {
                 g_leads[simple] = {lead->second.player, lead->second.left, lead->second.player};
             }
         }
+    }
+
+    void __fastcall DriveDetour(void* simple, void* unused, const uint8_t* driver, Word clip, Word other) {
+        GoBy(simple, driver);
         const OwnClock clock(simple);
         g_originalDrive(simple, unused, driver, clip, other);
+    }
+
+    void __fastcall CueDetour(void* simple, void* unused, const uint8_t* driver, Word clip) {
+        GoBy(simple, driver);
+        const OwnClock clock(simple);
+        g_originalCue(simple, unused, driver, clip);
     }
 
     // Starts a clip on two components at once, a gun and the arms that draw it, both timed by the first's
@@ -273,7 +288,8 @@ bool BulletTime::Animation::Install() {
     if (!Hook(g_handItem, &HandItemDetour, &g_originalHandItem)) {
         FCSE::Logf("animation: the items put in the player's hands cannot be told apart, so a syringe can be out of step");
     }
-    if (!g_component || !g_full || !Hook(g_drive, &DriveDetour, &g_originalDrive)) {
+    if (!g_component || !g_full || !Hook(g_drive, &DriveDetour, &g_originalDrive) ||
+        !Hook(g_cue, &CueDetour, &g_originalCue)) {
         FCSE::Logf("animation: what the player opens cannot be told apart, so a door can stay shut or stop halfway");
     }
     return true;
