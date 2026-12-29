@@ -1,6 +1,6 @@
 // The gauge itself, over its smear, after the game's life bar: a brown tray and five cream blocks, red when
-// low, with a watch in front. In the HUD's units, 720 to the screen's height. Wine's compiler gives every
-// constant a register, of which there are 32. After a change: tools/compile_shaders.sh
+// low, with a watch in front. In the HUD's units, 720 to the screen's height. After a change:
+// tools/compile_shaders.sh
 
 // The charge, the opacity, and which way the watch's hand points.
 float4 gauge : register(c0);

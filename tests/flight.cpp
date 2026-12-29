@@ -1,6 +1,10 @@
 // The logic that needs no game: what a round meets, and the meter. tests/run.sh
 #include "flight.h"
 #include "meter.h"
+#include "shaders/gauge_ps.h"
+#include "shaders/ripple_ps.h"
+#include "shaders/slow_ps.h"
+#include "shaders/smear_ps.h"
 #include "wake.h"
 
 #undef NDEBUG
@@ -12,7 +16,44 @@ using namespace BulletTime;
 static Hit At(float x) { return {{x, 0.0f, 0.0f}, {}}; }
 static bool Near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
 
+// Pixel shader 2.0's rules, which Windows holds a shader to and wine does not: 64 arithmetic instructions, and
+// a register's parts read in a few orders only, or in none but their own by a texture read. 2.a is let off both.
+template <size_t N>
+bool WindowsTakes(const uint32_t (&code)[N]) {
+    const bool extended = code[0] == 0xFFFF0201;
+    if (!extended && code[0] != 0xFFFF0200) {
+        return false;
+    }
+    int arithmetic = 0;
+    for (size_t i = 1; i < N;) {
+        const uint32_t op = code[i] & 0xFFFF;
+        if (op == 0xFFFF) {
+            return i + 1 == N && arithmetic <= (extended ? 512 : 64);
+        }
+        const size_t length = op == 0xFFFE ? code[i] >> 16 & 0x7FFF : code[i] >> 24 & 0xF;
+        constexpr uint32_t kComment = 0xFFFE, kDeclare = 31, kDefine = 81, kTexture = 66;
+        if (op != kComment && op != kDeclare && op != kDefine) {
+            // Those that take more than one: lrp, pow, crs, nrm, sincos and dp2add.
+            arithmetic += op == kTexture ? 0 : op == 37 ? 8 : op == 32 || op == 36 ? 3 : op == 18 || op == 33 || op == 90 ? 2 : 1;
+            for (size_t source = i + 2; source <= i + length; source++) {
+                const uint32_t order = code[source] >> 16 & 0xFF;
+                const bool plain = order == 0xE4;
+                const bool allowed = order == 0x00 || order == 0x55 || order == 0xAA || order == 0xFF ||
+                                     order == 0xC9 || order == 0xD2 || order == 0x1B;
+                if (!extended && !plain && (op == kTexture || !allowed)) {
+                    return false;
+                }
+            }
+        }
+        i += length + 1;
+    }
+    return false;
+}
+
 int main() {
+    assert(WindowsTakes(kSlowPixelShader) && WindowsTakes(kRipplePixelShader));
+    assert(WindowsTakes(kSmearPixelShader) && WindowsTakes(kGaugePixelShader));
+
     const Path path{{10.0f, 0.0f, 0.0f}, {200.0f, 0.0f, 0.0f}};
 
     // Nothing on the path: the first is its end.

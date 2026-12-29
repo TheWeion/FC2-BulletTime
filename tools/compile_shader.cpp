@@ -1,7 +1,7 @@
 // compile_shader.exe <in.hlsl> <out.h> <name> <profile>: a shader's bytecode as a C array.
 #include <windows.h>
 
-#include <d3dcompiler.h>
+#include <d3dcommon.h>
 
 #include <cstdio>
 #include <iterator>
@@ -14,10 +14,19 @@ int main(int argc, char** argv) {
     }
     std::ifstream in(argv[1], std::ios::binary);
     const std::string source{std::istreambuf_iterator<char>(in), {}};
+    using CompileFn = HRESULT(WINAPI*)(const char*, UINT, const void*, void*, const char*, const char*, DWORD,
+                                       ID3DBlob**, ID3DBlob**, void*);
+    const auto compile = reinterpret_cast<CompileFn>(
+        reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("d3dx9_36.dll"), "D3DXCompileShader")));
+    if (compile == nullptr) {
+        std::fprintf(stderr, "no d3dx9_36.dll\n");
+        return 1;
+    }
+    constexpr DWORD kOptimization3 = 0xC000;
     ID3DBlob* code = nullptr;
     ID3DBlob* errors = nullptr;
-    if (FAILED(D3DCompile(source.data(), source.size(), argv[1], nullptr, nullptr, "main", argv[4],
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+    if (FAILED(compile(source.data(), source.size(), nullptr, nullptr, "main", argv[4], kOptimization3, &code,
+                       &errors, nullptr))) {
         std::fprintf(stderr, "%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "failed");
         return 1;
     }

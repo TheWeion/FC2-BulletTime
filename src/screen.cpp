@@ -82,14 +82,29 @@ namespace {
         if (g_gauge != nullptr) {
             return true;
         }
-        if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &g_state)) ||
-            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kSlowPixelShader), &g_slow)) ||
-            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kRipplePixelShader), &g_ripple)) ||
-            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kSmearPixelShader), &g_smear)) ||
-            FAILED(device->CreatePixelShader(reinterpret_cast<const DWORD*>(kGaugePixelShader), &g_gauge))) {
+        const char* making = "state block";
+        HRESULT made = device->CreateStateBlock(D3DSBT_ALL, &g_state);
+        const struct {
+            const char* name;
+            const uint32_t* code;
+            IDirect3DPixelShader9** shader;
+        } shaders[] = {
+            {"tint", kSlowPixelShader, &g_slow},
+            {"ripple", kRipplePixelShader, &g_ripple},
+            {"smear", kSmearPixelShader, &g_smear},
+            {"gauge", kGaugePixelShader, &g_gauge},
+        };
+        for (const auto& [name, code, shader] : shaders) {
+            if (SUCCEEDED(made)) {
+                making = name;
+                made = device->CreatePixelShader(reinterpret_cast<const DWORD*>(code), shader);
+            }
+        }
+        if (FAILED(made)) {
             ReleaseAll();
             g_refused = true;
-            FCSE::Logf("screen: the device refused the effect's objects, so bullet time is not drawn");
+            FCSE::Logf("screen: the device refused the %s (0x%08lX), so bullet time is not drawn", making,
+                       static_cast<unsigned long>(made));
             return false;
         }
         return true;
