@@ -37,6 +37,8 @@ Under `[Bullet Time]` in `bin\fcse.ini` and on FCSE's Mod Configuration Menu:
 
 Install [FCSE](https://github.com/jbebe/farcry-sdk/tree/main/tools/FCSE) 1.5.0 or later, unpack the release's zip into the game's folder, so that `BulletTime.dll` lands in `bin\plugins\`, and start the game with `FCSE.exe`.
 
+The game must run in DirectX 9: in DirectX 10 the gauge, the tint and the ripples are not drawn, and only the slow motion and sound work. To check, look for `Platform="d3d9"` in `Documents\My Games\Far Cry 2\GamerProfile.xml`, and leave `-3dplatform d3d10` out of the launch options.
+
 ## Building
 
 ```
